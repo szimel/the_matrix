@@ -71,17 +71,23 @@ services:
       - --alias
       - qwen3-embedding-0.6b
       - --host
-      - 0.0.0.0
+      - [IP_ADDRESS]
       - --port
       - "8080"
       - -ngl
       - "99"
+      - -np
+      - "1"
       - -c
-      - "8192"
+      - "2048"
       - -b
-      - "2048"
+      - "1024"
       - -ub
-      - "2048"
+      - "1024"
+      - -fa
+      - "on"
+      - --sleep-idle-seconds
+      - "1200"
     deploy:
       resources:
         reservations:
