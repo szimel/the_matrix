@@ -71,7 +71,7 @@ services:
       - --alias
       - qwen3-embedding-0.6b
       - --host
-      - [IP_ADDRESS]
+      - ${IP}
       - --port
       - "8080"
       - -ngl
