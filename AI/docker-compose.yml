@@ -5,7 +5,7 @@ services:
     environment:
       - TZ=${TZ}
       - AUDIO_TTS_OPENAI_PARAMS={"response_format":"wav"}
-      - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY=}
+      - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY}
 
       # ── Lean-out: everything model-ish is remote via OpenRouter ──
       - ENABLE_IMAGE_GENERATION=false # HIGH — already default, keep explicit
