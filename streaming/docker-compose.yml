@@ -9,8 +9,8 @@ services:
       - TZ=${TZ}
       - PORT=5055
     dns:
-      - [IP_ADDRESS] # keep your existing DNS IPs here
-      - [IP_ADDRESS]
+      - [IP_ADDRESS_1] # keep your existing DNS IPs here
+      - [IP_ADDRESS_2]
     volumes:
       - /home/abed_23/apps/streaming/jellyseerr/config:/app/config
     ports:
