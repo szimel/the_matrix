@@ -10,7 +10,7 @@ services:
       - "--storage.tsdb.retention.time=5y"
       - "--web.enable-lifecycle"
     volumes:
-      - /home/abed_23/apps/grafana/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - /home/abed_23/apps/grafana/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - /home/abed_23/apps/grafana/prometheus/data:/prometheus
     extra_hosts:
       - "host.docker.internal:host-gateway"
