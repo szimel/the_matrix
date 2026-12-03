@@ -119,6 +119,7 @@ services:
       - PARAKEET_GPU_DEVICES=0
       - PARAKEET_MODEL_PRECISION=int8
       - PARAKEET_WORKERS=1
+      - PARAKEET_MODEL_UNLOAD_AFTER_IDLE_DURATION=10m
     deploy:
       resources:
         reservations:
