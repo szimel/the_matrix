@@ -120,6 +120,9 @@ services:
       - PARAKEET_MODEL_PRECISION=int8
       - PARAKEET_WORKERS=1
       - PARAKEET_MODEL_UNLOAD_AFTER_IDLE_DURATION=10m
+      - PARAKEET_LONG_AUDIO=true
+      - PARAKEET_CHUNK_SECONDS=60
+      - PARAKEET_CHUNK_OVERLAP_SECONDS=15
     deploy:
       resources:
         reservations:
