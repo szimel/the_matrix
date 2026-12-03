@@ -31,7 +31,7 @@ All folders reside on the host at `/home/abed_23/apps/`.
 * **`/caddy`** - Reverse proxy. **Not tracked** (Caddyfile is host-only, as are its `cloudflare` DNS-plugin build credentials).
 * **`/dockhand`** - The GitOps manager. **Not tracked** — standalone stack, deployed by hand.
 
-*Note: All stacks share a common external Docker network called `caddy_net` so the reverse proxy can route traffic seamlessly. The only exceptions are the host-networked containers (`doormouse`, `beszel-agent`, `node-exporter`) and Tracearr's own private `tracearr-network` bridge, which `tracearr-db` and `tracearr-redis` stay on. `tracearr-db` is also joined to `caddy_net` so Grafana can query it — same arrangement as `romm-db` in `/misc`.*
+*Note: All stacks share a common external Docker network called `caddy_net` so the reverse proxy can route traffic seamlessly. The only exceptions are the host-networked containers (`doormouse`, `beszel-agent`, `node-exporter`) and Tracearr's own private `tracearr-network` bridge, which `tracearr-db` and `tracearr-redis` both join. `tracearr-db` additionally joins `caddy_net` so Grafana can query it, the same arrangement as `romm-db` in `/misc`.*
 
 ## 💾 Storage layout
 
@@ -105,12 +105,12 @@ Branches mount **before** the pool via `x-systemd.requires-mounts-for=`, and eve
 | monitoring | cloudflared | `cloudflare/cloudflared` | — | `tunnel run` with `TUNNEL_TOKEN` |
 | monitoring | filestash | `machines/filestash` | 8334 | web file browser; `/mnt` at `/mnt`, `LOCAL_FS_PATH=/mnt` |
 | grafana | prometheus | `prom/prometheus` | — | 5-year retention, `--web.enable-lifecycle`, config mounted `:ro` from `/apps/grafana/prometheus/` |
-| grafana | cadvisor | `ghcr.io/google/cadvisor` | — | privileged, `mem_limit: 256m`, docker-only metrics |
-| grafana | node-exporter | `quay.io/prometheus/node-exporter` | — | `network_mode: host`, `pid: host`, host rootfs mounted read-only at `/host` |
+| grafana | cadvisor | `ghcr.io/google/cadvisor` | — | privileged, `mem_limit: 256m`, docker-only metrics (`cpu,memory,network,diskIO`) |
+| grafana | node-exporter | `quay.io/prometheus/node-exporter` | — | `network_mode: host`, `pid: host`, `user: 0:0`, `--path.rootfs=/host`, `--path.sysfs=/host/sys` (enables Intel RAPL CPU power counters) |
 | grafana | nvidia-gpu-exporter | `utkuozdemir/nvidia_gpu_exporter` | — | `NVIDIA_DRIVER_CAPABILITIES=utility`, GPU reserved via `deploy.resources.reservations.devices` |
 | grafana | grafana | `grafana/grafana` | 3001 → 3000 | data at `/home/abed_23/apps/grafana/grafana/data`; datasources from `/home/abed_23/apps/grafana/grafana/provisioning/datasources`, mounted `:ro` |
-| grafana | mcp-grafana | `grafana/mcp-grafana` | — | runs `-t streamable-http` on `:8069` for Open WebUI; `GRAFANA_URL=http://grafana:3000` |
-| grafana | smartctl-exporter | `prometheuscommunity/smartctl-exporter` | — | privileged, `/dev` mounted `:ro`; drive health |
+| grafana | mcp-grafana | `grafana/mcp-grafana` | — | runs `-t streamable-http` on `:8069` for Open WebUI with full read/write/alerting access; `GRAFANA_URL=http://grafana:3000` |
+| grafana | smartctl-exporter | `prometheuscommunity/smartctl-exporter` | — | privileged, `user: root`, `/dev` mounted `:ro`; scraped every 60s for drive health |
 | pangolin | pangolin-site | `fosrl/pangolin-cli` | — | `NET_ADMIN` required for the tunnel interface |
 | AI | open-webui | `ghcr.io/open-webui/open-webui:main` | 8081 → 8080 | standard image — not `:slim`, `:cuda` or `:ollama`; **no Caddy hostname**, Tailscale/LAN only |
 | AI | tika | `apache/tika:4.2.0@sha256:…` | — | document extraction backend, pinned by digest, `JAVA_TOOL_OPTIONS=-Xmx512m` |
@@ -363,7 +363,7 @@ One more: GeForce cards are capped on **concurrent** NVENC sessions. Driver 550�
 
 Grafana queries Tracearr's TimescaleDB directly through a provisioned PostgreSQL datasource. Three things have to line up, and each one is a separate failure if it does not.
 
-**The network.** `tracearr-db` sits on `tracearr-network`, which is private to the `/tracearr` stack. Grafana is on `caddy_net`, so before this was added it could not resolve `tracearr-db` at all. The fix is on the database side, not the Grafana side: `timescale` now joins both networks. Adding a second network to a Postgres container needs no restart of anything else, and there is still no host port, so the database is reachable by containers and not by the LAN. `romm-db` in `/misc` is the same pattern.
+**The network.** `tracearr-db` sits on `tracearr-network`, which is private to the `/tracearr` stack. Grafana is on `caddy_net`, so before this was added it could not resolve `tracearr-db` at all. The fix is on the database side, not the Grafana side: `timescale` now joins both networks. It publishes no host port, so the database is reachable by containers and not by the LAN, and `romm-db` in `/misc` is the same pattern. A `docker restart` does not apply a network change — the container has to be recreated, which is what Dockhand does when the stack changes.
 
 **The datasource file.** `grafana/tracearr-datasource.yml` is tracked, but Docker cannot mount it straight from git — the container reads the host copy at `/home/abed_23/apps/grafana/grafana/provisioning/datasources/tracearr.yml`. That host directory is bind-mounted over `/etc/grafana/provisioning/datasources` read-only. Three details are load-bearing. Only the `datasources` subdirectory is overridden, not the whole `provisioning` tree, so Grafana's own dashboard and alerting paths are untouched. A file name ending in `.yml` or `.yaml` is required, or the config reader skips it with no error. And the host directory must exist before the stack is deployed: Docker will create a missing bind-mount path as `root:root`, which Grafana can read but not create files in.
 
@@ -381,6 +381,8 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO grafana_ro;
 
 `ALTER DEFAULT PRIVILEGES` applies only to tables created by the role that ran it. Tracearr adds tables as it releases, and without this line each new one is invisible to `grafana_ro` until `GRANT SELECT ON ALL TABLES` is re-run by hand.
 
+The role exists and the datasource is live: `TRACEARR_RO_PASSWORD` is set in the `/grafana` stack's Dockhand environment tab, and Tracearr appears under Connections > Data sources. The SQL above is for a rebuild of `timescale_data`, not a routine step, and `CREATE ROLE` fails on a second run because the role already exists.
+
 Grafana's own dashboards and users are unaffected: they live in Grafana's SQLite database at `/home/abed_23/apps/grafana/grafana/data`, not in Postgres.
 
 **What to query.** `sessions` is a TimescaleDB hypertable on `started_at`; `library_snapshots` is one on `snapshot_time`. Tracearr also maintains continuous aggregates, which is the cheapest place to start building charts: `daily_content_engagement`, `user_media_plays_daily`, `daily_bandwidth_by_user`, `library_stats_daily`, `content_quality_daily`. They are created with `materialized_only = false`, so a query still sees the last hour that has not been materialized yet. When a panel is slow, use `time_bucket()` on one of these rather than aggregating `sessions` by hand.
@@ -388,6 +390,16 @@ Grafana's own dashboards and users are unaffected: they live in Grafana's SQLite
 **Why this is fragile, and what to do about it.** These are Tracearr's internal tables, not a published interface. Early migrations created `rules` and `violations`; both are gone from the current schema, with the policy outcomes folded into `automation_runs`. Columns move the same way, and the five continuous aggregates are dropped and rebuilt whenever Tracearr bumps its own aggregate schema version — a panel built on one can go blank after an image update with nothing in this repo to warn you. Keep dashboards read-only, and prefer the tables that survive churn: `sessions`, `servers`, `server_users`, `libraries`, `library_snapshots`, `media`. For anything Tracearr already exposes, use its public API instead, which is the versioned contract: v1 at `/api/v1/public`, v2 at `/api/v2/public`, and each publishes its OpenAPI document at `/api/vN/public/docs` (that last endpoint wants the same API key the rest of it does). The cluster allows `max_connections=150` in total, so keep `maxOpenConns` in the datasource small.
 
 **Adding a second datasource later.** Any further `<name>.yml` in that same host directory is picked up on restart; nothing else needs to change. To take the datasource out without losing the file, delete it from `/home/abed_23/apps/grafana/grafana/provisioning/datasources/` rather than from git — the file in the repo is inert until it is copied to the host.
+
+### 13. Grafana alerting and exporter gotchas
+
+Thirteen Grafana-managed alert rules route to the `Discord` contact point (`disableResolveMessage: true`), formatted by the custom `matrix-discord` notification template group (`matrix.discord.title` and `matrix.discord.message`) so pings lead with the alert title, summary, and copyable troubleshooting commands instead of raw label dumps.
+
+* **`security` folder (5 rules):** Sustained Login Brute-Force (Caddy 401, `>0.5/s` for 5m), SSH Brute-Force Inside Tailscale (CrowdSec, `>0` in 5m), Web Exploit / CVE Probing Wave (CrowdSec, `>3` in 5m), Large Botnet / App Retry Wave (CrowdSec, `>10` in 5m), and CrowdSec Offline (`up{job="crowdsec"} < 1` for 5m).
+* **`system` folder (8 rules):** SMART Drive Failure, Disk Space High (`>= 90%`), High CPU / GPU / NVMe Temperature (`85` / `83` / `70` C for 5m), Monitoring Target Down (`up{job!="crowdsec"} < 1` for 3m), Host OOM Kill Detected, and Caddy Upstream Down.
+* **Caddy metric trap:** Caddy does not export `caddy_http_responses_total`; alert and query rules must use `caddy_http_request_duration_seconds_count{handler="subroute"}`.
+* **Sparse security counters:** Keep `no_data_state: OK` and let Grafana's threshold condition check `> 0` rather than putting `> 0` inside PromQL, or quiet periods leave rules stuck in `NoData`. Use `(?i)` on CrowdSec scenario regexes because some scenario names are uppercase.
+* **Host `ufw` vs `node-exporter`:** Because `node-exporter` uses `network_mode: host` and Prometheus scrapes it via `host.docker.internal:9100`, enabling host `ufw` causes 10-second scrape timeouts unless the Docker bridge subnet is allowed to reach the host.
 
 ## 🚀 How to update a service
 
