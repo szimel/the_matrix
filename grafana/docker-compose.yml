@@ -53,7 +53,6 @@ services:
     pid: host
     command:
       - "--path.rootfs=/host"
-      - "--path.sysfs=/host/sys"
       - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)"
     volumes:
       - /:/host:ro,rslave
