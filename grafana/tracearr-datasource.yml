@@ -1,0 +1,40 @@
+# Grafana datasource for Tracearr's TimescaleDB.
+#
+# Host-side copy of this file:
+#   mkdir -p /home/abed_23/apps/grafana/grafana/provisioning/datasources
+#   cp grafana/tracearr-datasource.yml \
+#      /home/abed_23/apps/grafana/grafana/provisioning/datasources/tracearr.yml
+# Then restart the grafana container. Same pattern as prometheus.yml: the file
+# is tracked here for review, but Grafana reads the copy on the host.
+#
+# The password is NOT in this file. Grafana expands ${TRACEARR_RO_PASSWORD} from
+# its own environment, which comes from the grafana stack's Environment tab in
+# Dockhand. The role is read-only on purpose: Tracearr owns this schema and runs
+# its own migrations, so Grafana must never write to it.
+apiVersion: 1
+
+datasources:
+  - name: Tracearr
+    uid: tracearr
+    # `postgres` is the documented alias for grafana-postgresql-datasource.
+    type: postgres
+    url: tracearr-db:5432
+    user: grafana_ro
+    isDefault: false
+    editable: false
+    jsonData:
+      database: tracearr
+      # Both containers sit on caddy_net, an internal Docker bridge. No TLS.
+      sslmode: 'disable'
+      # 1500 is Grafana's highest option and is labelled "15+". Correct for PG 18.
+      postgresVersion: 1500
+      # Enables time_bucket() support in the query editor.
+      timescaledb: true
+      # Tracearr sets max_connections=150 for the whole cluster. Stay small:
+      # Grafana opens one pool per datasource, not per panel.
+      maxOpenConns: 8
+      maxIdleConns: 4
+      maxIdleConnsAuto: false
+      connMaxLifetime: 14400
+    secureJsonData:
+      password: ${TRACEARR_RO_PASSWORD}

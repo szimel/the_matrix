@@ -55,8 +55,12 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    # Also on caddy_net so Grafana (same network) can query it by container
+    # name. No `ports:` on purpose: reachable by containers, not from the LAN.
+    # Same pattern as `romm-db` in /misc.
     networks:
       - tracearr-network
+      - caddy_net
 
   redis:
     image: redis:8-alpine

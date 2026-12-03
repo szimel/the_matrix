@@ -31,7 +31,7 @@ All folders reside on the host at `/home/abed_23/apps/`.
 * **`/caddy`** - Reverse proxy. **Not tracked** (Caddyfile is host-only, as are its `cloudflare` DNS-plugin build credentials).
 * **`/dockhand`** - The GitOps manager. **Not tracked** — standalone stack, deployed by hand.
 
-*Note: All stacks share a common external Docker network called `caddy_net` so the reverse proxy can route traffic seamlessly. The only exceptions are the host-networked containers (`doormouse`, `beszel-agent`, `node-exporter`) and Tracearr's own private `tracearr-network` bridge.*
+*Note: All stacks share a common external Docker network called `caddy_net` so the reverse proxy can route traffic seamlessly. The only exceptions are the host-networked containers (`doormouse`, `beszel-agent`, `node-exporter`) and Tracearr's own private `tracearr-network` bridge, which `tracearr-db` and `tracearr-redis` stay on. `tracearr-db` is also joined to `caddy_net` so Grafana can query it — same arrangement as `romm-db` in `/misc`.*
 
 ## 💾 Storage layout
 
@@ -90,7 +90,7 @@ Branches mount **before** the pool via `x-systemd.requires-mounts-for=`, and eve
 | tdarr | tdarr | `ghcr.io/haveagitgat/tdarr` | 8265, 8266 | server, no GPU |
 | tdarr | tdarr-node | `ghcr.io/haveagitgat/tdarr_node` | — | **NVENC** via `runtime: nvidia` + `NVIDIA_DRIVER_CAPABILITIES=all`; node name `thinkpad-node` |
 | tracearr | tracearr | `ghcr.io/connorgallopo/tracearr` | 3002 → 3000 | watch analytics; `TRUST_PROXY=true`; joins both `caddy_net` and `tracearr-network` |
-| tracearr | tracearr-db | `timescale/timescaledb-ha:pg18.4-ts2.29.1` | — | `shm_size: 512mb`, named volume `timescale_data`; private network only |
+| tracearr | tracearr-db | `timescale/timescaledb-ha:pg18.4-ts2.29.1` | — | `shm_size: 512mb`, named volume `timescale_data`; no host port, but on both `tracearr-network` and `caddy_net` so Grafana can reach it as `tracearr-db:5432` |
 | tracearr | tracearr-redis | `redis:8-alpine` | — | `--appendonly yes`; private network only |
 | productivity | actual-server | `actualbudget/actual-server` | 5006 | `/mnt/library/actual-data` at `/data` |
 | productivity | vaultwarden | `vaultwarden/server` | 8080 → 80 | |
@@ -108,7 +108,7 @@ Branches mount **before** the pool via `x-systemd.requires-mounts-for=`, and eve
 | grafana | cadvisor | `ghcr.io/google/cadvisor` | — | privileged, `mem_limit: 256m`, docker-only metrics |
 | grafana | node-exporter | `quay.io/prometheus/node-exporter` | — | `network_mode: host`, `pid: host`, host rootfs mounted read-only at `/host` |
 | grafana | nvidia-gpu-exporter | `utkuozdemir/nvidia_gpu_exporter` | — | `NVIDIA_DRIVER_CAPABILITIES=utility`, GPU reserved via `deploy.resources.reservations.devices` |
-| grafana | grafana | `grafana/grafana` | 3001 → 3000 | |
+| grafana | grafana | `grafana/grafana` | 3001 → 3000 | data at `/home/abed_23/apps/grafana/grafana/data`; datasources from `/home/abed_23/apps/grafana/grafana/provisioning/datasources`, mounted `:ro` |
 | grafana | mcp-grafana | `grafana/mcp-grafana` | — | runs `-t streamable-http` on `:8069` for Open WebUI; `GRAFANA_URL=http://grafana:3000` |
 | grafana | smartctl-exporter | `prometheuscommunity/smartctl-exporter` | — | privileged, `/dev` mounted `:ro`; drive health |
 | pangolin | pangolin-site | `fosrl/pangolin-cli` | — | `NET_ADMIN` required for the tunnel interface |
@@ -237,7 +237,7 @@ Two deviations from `/home/abed_23/apps/<stack>/<app>/...`:
 
 Secrets (API tokens, VPN keys, passwords) are **never** stored in GitHub. They are manually entered into the Dockhand Web UI under the **Environment / .env** tab for each specific stack. Dockhand encrypts them and injects them at runtime.
 
-Variables referenced across the stacks: `PUID`, `PGID`, `TZ`, `PRIVADO_USER`, `PRIVADO_PASSWORD`, `PRIVADO_COUNTRY`, `SERVER_CITY`, `IP`, `IP_1`, `IP_ADDRESS_1`, `IP_ADDRESS_2`, `WEBUI_SECRET_KEY`, `VAULTWARDEN_DOMAIN`, `SHARRY_BASE_URL`, `BESZEL_APP_URL`, `BESZEL_HUB_URL`, `BESZEL_TOKEN`, `BESZEL_KEY`, `CLOUDFLARE_TUNNEL_TOKEN`, `PANGOLIN_ENDPOINT`, `SITE_ID`, `SITE_SECRET`, `OPEN_TERMINAL_API_KEY`, `ACTUAL_PASSWORD`, `BEARER_TOKEN`, `CALDAV_USERNAME`, `CALDAV_PASSWORD`, `DAVMCP_BEARER_TOKEN`, `GRAFANA_MCP_TOKEN`, `GRAFANA_MCP_SERVER_TOKEN`, `DB_PASSWORD`, `JWT_SECRET`, `COOKIE_SECRET`, `BETTER_AUTH_SECRET`, `ROMM_DB_PASSWORD`, `ROMM_DB_ROOT_PASSWORD`, `ROMM_AUTH_SECRET_KEY`, `SCREENSCRAPER_USER`, `SCREENSCRAPER_PASSWORD`, `RETROACHIEVEMENTS_API_KEY`.
+Variables referenced across the stacks: `PUID`, `PGID`, `TZ`, `PRIVADO_USER`, `PRIVADO_PASSWORD`, `PRIVADO_COUNTRY`, `SERVER_CITY`, `IP`, `IP_1`, `IP_ADDRESS_1`, `IP_ADDRESS_2`, `WEBUI_SECRET_KEY`, `VAULTWARDEN_DOMAIN`, `SHARRY_BASE_URL`, `BESZEL_APP_URL`, `BESZEL_HUB_URL`, `BESZEL_TOKEN`, `BESZEL_KEY`, `CLOUDFLARE_TUNNEL_TOKEN`, `PANGOLIN_ENDPOINT`, `SITE_ID`, `SITE_SECRET`, `OPEN_TERMINAL_API_KEY`, `ACTUAL_PASSWORD`, `BEARER_TOKEN`, `CALDAV_USERNAME`, `CALDAV_PASSWORD`, `DAVMCP_BEARER_TOKEN`, `GRAFANA_MCP_TOKEN`, `GRAFANA_MCP_SERVER_TOKEN`, `TRACEARR_RO_PASSWORD`, `DB_PASSWORD`, `JWT_SECRET`, `COOKIE_SECRET`, `BETTER_AUTH_SECRET`, `ROMM_DB_PASSWORD`, `ROMM_DB_ROOT_PASSWORD`, `ROMM_AUTH_SECRET_KEY`, `SCREENSCRAPER_USER`, `SCREENSCRAPER_PASSWORD`, `RETROACHIEVEMENTS_API_KEY`.
 
 Notes on that list:
 
@@ -356,6 +356,36 @@ Getting the GPUs into the containers is the easy half; the application settings 
 Try without it first. It's a workaround for a specific upstream bug, not a default.
 
 One more: GeForce cards are capped on **concurrent** NVENC sessions. Driver 550–58x allows up to 8, and 590+ up to 12, but a house full of simultaneous 4K transcodes can still hit the wall. If a stream randomly falls back to software encoding under load, that's the reason.
+
+### 12. Grafana reads Tracearr's database
+
+Grafana queries Tracearr's TimescaleDB directly through a provisioned PostgreSQL datasource. Three things have to line up, and each one is a separate failure if it does not.
+
+**The network.** `tracearr-db` sits on `tracearr-network`, which is private to the `/tracearr` stack. Grafana is on `caddy_net`, so before this was added it could not resolve `tracearr-db` at all. The fix is on the database side, not the Grafana side: `timescale` now joins both networks. Adding a second network to a Postgres container needs no restart of anything else, and there is still no host port, so the database is reachable by containers and not by the LAN. `romm-db` in `/misc` is the same pattern.
+
+**The datasource file.** `grafana/tracearr-datasource.yml` is tracked, but Docker cannot mount it straight from git — the container reads the host copy at `/home/abed_23/apps/grafana/grafana/provisioning/datasources/tracearr.yml`. That host directory is bind-mounted over `/etc/grafana/provisioning/datasources` read-only. Three details are load-bearing. Only the `datasources` subdirectory is overridden, not the whole `provisioning` tree, so Grafana's own dashboard and alerting paths are untouched. A file name ending in `.yml` or `.yaml` is required, or the config reader skips it with no error. And the host directory must exist before the stack is deployed: Docker will create a missing bind-mount path as `root:root`, which Grafana can read but not create files in.
+
+**The credentials.** The datasource logs in as `grafana_ro`, not as Tracearr's own `tracearr` user, and the password arrives as `${TRACEARR_RO_PASSWORD}` expanded from the grafana container's environment. This is a *separate* variable from Tracearr's `DB_PASSWORD`. Do not reuse `DB_PASSWORD`: it is the Postgres superuser for a database that Tracearr migrates on startup, and Grafana is a read-only reporting client. Two smaller traps: Grafana expands variables but does not fail when one is empty, so a missing variable shows up as a connection error rather than a startup error; and the expander treats `$` as syntax, so keep the password free of it or it will be silently rewritten.
+
+Run this once, in the `tracearr-db` container, **as the `tracearr` user** — that is the database's superuser here, and it is also the role that creates tables, which is what makes the last line work:
+
+```
+CREATE ROLE grafana_ro LOGIN PASSWORD '<long random value>';
+GRANT CONNECT ON DATABASE tracearr TO grafana_ro;
+GRANT USAGE ON SCHEMA public TO grafana_ro;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO grafana_ro;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO grafana_ro;
+```
+
+`ALTER DEFAULT PRIVILEGES` applies only to tables created by the role that ran it. Tracearr adds tables as it releases, and without this line each new one is invisible to `grafana_ro` until `GRANT SELECT ON ALL TABLES` is re-run by hand.
+
+Grafana's own dashboards and users are unaffected: they live in Grafana's SQLite database at `/home/abed_23/apps/grafana/grafana/data`, not in Postgres.
+
+**What to query.** `sessions` is a TimescaleDB hypertable on `started_at`; `library_snapshots` is one on `snapshot_time`. Tracearr also maintains continuous aggregates, which is the cheapest place to start building charts: `daily_content_engagement`, `user_media_plays_daily`, `daily_bandwidth_by_user`, `library_stats_daily`, `content_quality_daily`. They are created with `materialized_only = false`, so a query still sees the last hour that has not been materialized yet. When a panel is slow, use `time_bucket()` on one of these rather than aggregating `sessions` by hand.
+
+**Why this is fragile, and what to do about it.** These are Tracearr's internal tables, not a published interface. Early migrations created `rules` and `violations`; both are gone from the current schema, with the policy outcomes folded into `automation_runs`. Columns move the same way, and the five continuous aggregates are dropped and rebuilt whenever Tracearr bumps its own aggregate schema version — a panel built on one can go blank after an image update with nothing in this repo to warn you. Keep dashboards read-only, and prefer the tables that survive churn: `sessions`, `servers`, `server_users`, `libraries`, `library_snapshots`, `media`. For anything Tracearr already exposes, use its public API instead, which is the versioned contract: v1 at `/api/v1/public`, v2 at `/api/v2/public`, and each publishes its OpenAPI document at `/api/vN/public/docs` (that last endpoint wants the same API key the rest of it does). The cluster allows `max_connections=150` in total, so keep `maxOpenConns` in the datasource small.
+
+**Adding a second datasource later.** Any further `<name>.yml` in that same host directory is picked up on restart; nothing else needs to change. To take the datasource out without losing the file, delete it from `/home/abed_23/apps/grafana/grafana/provisioning/datasources/` rather than from git — the file in the repo is inert until it is copied to the host.
 
 ## 🚀 How to update a service
 

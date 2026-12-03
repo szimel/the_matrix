@@ -81,10 +81,19 @@ services:
     user: "${PUID}:${PGID}"
     environment:
       - TZ=${TZ}
+      # Password for the read-only Tracearr Postgres role. Separate variable on
+      # purpose: this is NOT Tracearr's DB_PASSWORD superuser credential.
+      # The datasource file reads it as ${TRACEARR_RO_PASSWORD}.
+      - TRACEARR_RO_PASSWORD=${TRACEARR_RO_PASSWORD}
     ports:
       - 3001:3000
     volumes:
       - /home/abed_23/apps/grafana/grafana/data:/var/lib/grafana
+      # Datasource definitions. Host copy lives at
+      # /home/abed_23/apps/grafana/grafana/provisioning/datasources/tracearr.yml.
+      # Only the datasources subdirectory is overridden, so Grafana's own
+      # dashboards/alerting/plugins provisioning paths are left alone.
+      - /home/abed_23/apps/grafana/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
     networks:
       - caddy_net
 
