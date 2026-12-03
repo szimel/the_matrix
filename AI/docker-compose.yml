@@ -98,6 +98,34 @@ services:
     networks:
       - caddy_net
 
+  parakeet-stt:
+    build:
+      context: https://github.com/achetronic/parakeet.git#master
+      dockerfile: Dockerfile.cuda
+      args:
+        MODEL_PRECISION: int8
+    image: parakeet-stt:cuda-int8
+    container_name: parakeet-stt
+    restart: unless-stopped
+    # Local CUDA INT8 Parakeet TDT 0.6B v3 server for Open WebUI.
+    # Internal-only on caddy_net -> Open WebUI connects at http://parakeet-stt:5092/v1
+    # Uses ~670 MB VRAM with 1 worker on the RTX 2070 Super.
+    environment:
+      - PARAKEET_PORT=5092
+      - PARAKEET_GPU=cuda
+      - PARAKEET_GPU_DEVICES=0
+      - PARAKEET_MODEL_PRECISION=int8
+      - PARAKEET_WORKERS=1
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      - caddy_net
+
   open-terminal:
     image: ghcr.io/open-webui/open-terminal:latest
     container_name: open-terminal
