@@ -15,12 +15,6 @@
 !.gitignore
 !README.md
 
-# custom notification build
-!/productivity/notifications
-/productivity/notifications/*
-!/productivity/notifications/Dockerfile
-!/productivity/notifications/main.py
-
 # ignore caddy and dockhand .yml's
 /caddy/docker-compose.yml
 /dockhand/docker-compose.yml

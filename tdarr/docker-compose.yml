@@ -36,7 +36,6 @@ services:
       - serverIP=tdarr
       - serverPort=8266
       - nodeName=thinkpad-node
-      # NVENC on the RTX 2070 Super. No Intel iGPU on this host.
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=all
     runtime: nvidia
