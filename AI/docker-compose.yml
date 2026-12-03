@@ -100,10 +100,13 @@ services:
 
   parakeet-stt:
     build:
-      context: https://github.com/achetronic/parakeet.git#master
-      dockerfile: Dockerfile.cuda
-      args:
-        MODEL_PRECISION: int8
+      dockerfile_inline: |
+        FROM ghcr.io/achetronic/parakeet:latest AS int8-models
+        FROM ghcr.io/achetronic/parakeet:latest-cuda
+        RUN rm -rf /models/asr/fp32 /models/diarization/fp32
+        COPY --from=int8-models /models/asr/int8 /models/asr/int8
+        COPY --from=int8-models /models/diarization/int8 /models/diarization/int8
+        ENV PARAKEET_MODEL_PRECISION=int8
     image: parakeet-stt:cuda-int8
     container_name: parakeet-stt
     restart: unless-stopped
