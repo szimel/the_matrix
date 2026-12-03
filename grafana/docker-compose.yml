@@ -85,6 +85,33 @@ services:
     networks:
       - caddy_net
 
+  mcp-grafana:
+    image: grafana/mcp-grafana:latest
+    container_name: mcp-grafana
+    restart: unless-stopped
+    # -t streamable-http is required: the image defaults to SSE, which Open WebUI cannot use.
+    command:
+      - "-t"
+      - "streamable-http"
+      - "--address"
+      - ":8000"
+      - "--allowed-hosts"
+      - "mcp-grafana:8000,localhost:8000,127.0.0.1:8000"
+      - "--disable-write"
+      - "--disable-api"
+      - "--disable-oncall"
+      - "--disable-incident"
+      - "--disable-notebooks"
+      - "--disable-provisioning"
+      - "--disable-admin"
+      - "--disable-assistant"
+    environment:
+      - GRAFANA_URL=http://grafana:3000
+      - GRAFANA_SERVICE_ACCOUNT_TOKEN=${GRAFANA_MCP_TOKEN}
+      - MCP_GRAFANA_SERVER_TOKEN=${GRAFANA_MCP_SERVER_TOKEN}
+    networks:
+      - caddy_net
+
 networks:
   caddy_net:
     external: true
