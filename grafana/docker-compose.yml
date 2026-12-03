@@ -34,6 +34,7 @@ services:
       - "--storage_duration=1m0s"
       - "--event_storage_event_limit=default=0"
       - "--event_storage_age_limit=default=0"
+      - "--enable_metrics=cpu,memory,network,diskIO"
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro
@@ -46,11 +47,13 @@ services:
   node-exporter:
     image: quay.io/prometheus/node-exporter:latest
     container_name: node-exporter
+    user: "0:0"
     restart: unless-stopped
     network_mode: host
     pid: host
     command:
       - "--path.rootfs=/host"
+      - "--path.sysfs=/host/sys"
       - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)"
     volumes:
       - /:/host:ro,rslave
@@ -108,6 +111,18 @@ services:
       - GRAFANA_URL=http://grafana:3000
       - GRAFANA_SERVICE_ACCOUNT_TOKEN=${GRAFANA_MCP_TOKEN}
       - MCP_GRAFANA_SERVER_TOKEN=${GRAFANA_MCP_SERVER_TOKEN}
+    networks:
+      - caddy_net
+
+  # Drive health monitoring
+  smartctl-exporter:
+    image: prometheuscommunity/smartctl-exporter:latest
+    container_name: smartctl-exporter
+    restart: unless-stopped
+    privileged: true
+    user: root
+    volumes:
+      - /dev:/dev:ro
     networks:
       - caddy_net
 
