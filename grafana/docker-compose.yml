@@ -97,7 +97,6 @@ services:
       - ":8069"
       - "--allowed-hosts"
       - "mcp-grafana:8069,localhost:8069,127.0.0.1:8069"
-      - "--disable-write"
       - "--disable-api"
       - "--disable-oncall"
       - "--disable-incident"
