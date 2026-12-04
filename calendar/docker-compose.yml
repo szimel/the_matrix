@@ -30,7 +30,7 @@ services:
       start_period: 10s
 
   calendar-dav-mcp:
-    image: ghcr.io/philflowio/dav-mcp:4.1.1
+    image: ghcr.io/philflowio/dav-mcp:latest
     container_name: calendar-dav-mcp
     restart: unless-stopped
     depends_on:
