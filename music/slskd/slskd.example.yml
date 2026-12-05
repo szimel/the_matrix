@@ -1,20 +1,63 @@
+# slskd.example.yml -- REFERENCE ONLY, matches the pre-Octo layout.
+#
+# Nothing reads this file. slskd builds its real config from environment
+# variables plus the slskd.yml it writes into its own state directory:
+#
+#   OLD (commented out in music/docker-compose.yml):
+#     /home/abed_23/apps/music/slskd/slskd.yml
+#   NOW (container `octo-slskd`):
+#     /home/abed_23/apps/music/octo/slskd/slskd.yml
+#
+# The new one is a FRESH directory on purpose: the old file ships
+# `authentication.disabled: true`, and Octo signs in as slskd's administrator.
+# A fresh state dir means slskd starts with authentication ON and takes its
+# credentials from SLSKD_USERNAME / SLSKD_PASSWORD.
+#
+# ---------------------------------------------------------------------------
+# What the new arrangement expects (all set in music/docker-compose.yml):
+#
+#   SLSKD_DOWNLOADS_DIR=/music      finished files must land where Octo mounts
+#                                   them. Do NOT write directories.downloads
+#                                   here: YAML beats the environment, and Octo
+#                                   then never finds its own downloads while
+#                                   slskd happily reports success.
+#   SLSKD_REMOTE_CONFIGURATION=true Octo changes the share list through the API.
+#   SLSKD_SLSK_USERNAME/PASSWORD    the Soulseek network account.
+#   SLSKD_USERNAME/PASSWORD         slskd's own web/API login, which Octo uses.
+#
+# Shares are NOT configured here. Octo's "Share my library" switch owns them and
+# writes them into the live slskd.yml. Setting SLSKD_SHARED_DIR or a `shares:`
+# block makes that switch stand aside.
+#
+# The network half of the old file also changed. slskd now rides the /music
+# stack's OWN tunnel, `gluetun-proton` (ProtonVPN), not /media's Privado one.
+# Privado forwards no port, so the client was permanently firewalled there.
+# See README gotcha 9.
+#
+# Because slskd runs with SLSKD_VPN_PORT_FORWARDING=true, the listen port below
+# is a fallback only: slskd asks gluetun for the port Proton opened and sets the
+# Soulseek listen port to that value, again on every reconnect. Do not try to
+# keep a fixed port here -- Proton hands out a different one each session, and
+# a stale value just means a closed port between reconnects.
+# ---------------------------------------------------------------------------
+
 soulseek:
   username: ______
   password: ______
-  # Nothing upstream forwards this port: Privado has no port forwarding, so the
-  # client stays "firewalled" — it can reach peers that have an open port, and
-  # peers that only accept open-port clients skip it. It is deliberately not
-  # published anywhere in Docker either: slskd lives inside /media's gluetun
-  # namespace, so inbound tunnel traffic would land on this socket directly.
-  # Only change this value alongside FIREWALL_VPN_INPUT_PORTS on gluetun.
+  # Fallback ONLY. slskd normally overwrites this at runtime with the port
+  # gluetun-proton reads back from Proton (NAT-PMP). The value matters only if
+  # the VPN integration is ever switched off, and then it is a closed port
+  # again -- which is why the integration exists.
   listen_port: 50300
 
 directories:
-  downloads: /downloads
+  # NOT USED by the current stack -- see the warning above. Kept only so the old
+  # shape is still readable.
+  downloads: /music
 
 shares:
   directories:
-    - /uploads
+    - /share
   # Keeps junk out of what strangers can browse and download. Case-insensitive
   # regex, one per line. Add more as the library turns up offenders.
   filters:
@@ -33,15 +76,10 @@ transfers:
 web:
   port: 5030
   authentication:
-    # ⚠️ disabled: true means anyone who reaches this port owns the client.
-    # The host-only Caddyfile publishes a `slskd` hostname, so this UI is
-    # reachable from the internet with no login. To lock it down: set
-    # disabled: false and add username/password below (or use the
-    # SLSKD_USERNAME / SLSKD_PASSWORD env vars in Dockhand instead), and keep
-    # the api_keys entry so SoulSync can still call the API.
-    disabled: true
+    # MUST be false on the current stack: Octo authenticates as the
+    # administrator through /api/v0/session. `true` means anyone who reaches
+    # this port owns the client -- and the host-only Caddyfile still gives
+    # `slskd` a public hostname through the gluetun alias.
+    disabled: false
     # username: ______
     # password: ______
-    api_keys:
-      xplo_key:
-        key: "______"

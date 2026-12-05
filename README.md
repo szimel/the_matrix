@@ -18,9 +18,9 @@ All folders reside on the host at `/home/abed_23/apps/`.
 
 * **`/media`** - The *Arr stack: Radarr, Sonarr, Prowlarr, Flaresolverr, SABnzbd (Usenet), Transmission + Gluetun (VPN). *Does not include Jellyfin — see `/streaming`.*
 * **`/streaming`** - Jellyfin and Seerr. Kept separate from `/media` so Arr-stack maintenance never takes the user-facing frontends down.
-* **`/music`** - Navidrome, Soulseek (`slskd`, riding `/media`'s gluetun tunnel), and Soulsync.
+* **`/music`** - Navidrome, and **Octo** (a Subsonic proxy that adds search, instant streaming and one-click downloads) with its three sidecars: `octo-yt-dlp-shim` (YouTube streaming), `octo-slskd` (Soulseek, riding the `/music` stack's own `gluetun-proton` tunnel so it has a forwarded port) and `octo-sonic` (audio analysis). SoulSync is **off** — Octo replaces it.
 * **`/misc`** - RomM (retro game library, with its own MariaDB) and Shelfarr (book acquisition).
-* **`/productivity`** - Vaultwarden, Actual Budget, Omni Tools, BentoPDF, FreshRSS, and Sharry (file sharing).
+* **`/productivity`** - Vaultwarden, Actual Budget, Omni Tools, BentoPDF, FreshRSS, Sharry (file sharing), plus **Vikunja** (task buckets) and **Outline** (the project archive). Both ship their own MCP server, so Open WebUI talks to them directly — no sidecar, no `mcpo`.
 * **`/calendar`** - Radicale (CalDAV/CardDAV + VTODO) and `calendar-dav-mcp`, the MCP server that lets Open WebUI read/write the calendars. Kept out of `/productivity` because it holds live personal and family data plus its own password file.
 * **`/tdarr`** - Tdarr server + `tdarr-node` (NVENC GPU-accelerated transcoding).
 * **`/tracearr`** - Tracearr (Jellyfin watch analytics) with its own TimescaleDB and Redis.
@@ -72,7 +72,7 @@ Branches mount **before** the pool via `x-systemd.requires-mounts-for=`, and eve
 
 | Stack | Service | Container / image | Host port | Notes |
 | --- | --- | --- | --- | --- |
-| media | gluetun | `qmcgaw/gluetun` | 9091, 5030, 51413/tcp+udp | PrivadoVPN OpenVPN (Eweka bundle); owns **both** transmission's and slskd's network, so it publishes slskd's 5030 and carries the `slskd` DNS alias |
+| media | gluetun | `qmcgaw/gluetun` | 9091, 51413/tcp+udp | PrivadoVPN OpenVPN (Eweka bundle); owns **transmission's** network only. No longer publishes 5030 and no longer carries the `slskd` alias — those moved to `gluetun-proton` in `/music` |
 | media | transmission | `lscr.io/linuxserver/transmission` | — | `network_mode: service:gluetun`, no port mapping of its own; `/mnt/streaming` at `/data` |
 | media | sabnzbd | `lscr.io/linuxserver/sabnzbd` | 8083 | Usenet downloader; own network on `caddy_net` — no VPN (traffic is SSL to the provider); `/mnt/streaming` at `/data` so imports stay as hardlinks |
 | media | prowlarr | `lscr.io/linuxserver/prowlarr` | 9696 | indexer manager |
@@ -81,9 +81,12 @@ Branches mount **before** the pool via `x-systemd.requires-mounts-for=`, and eve
 | media | flaresolverr | `ghcr.io/flaresolverr/flaresolverr` | 8191 | Cloudflare challenge solver for indexers |
 | streaming | seerr | `ghcr.io/seerr-team/seerr` | 5055 | `init: true`, DNS from `IP_ADDRESS_1` / `IP_ADDRESS_2` |
 | streaming | jellyfin | `lscr.io/linuxserver/jellyfin` | 8096 | **Intel QSV** on the UHD 750 via `devices: /dev/dri` + `DOCKER_MODS=linuxserver/mods:jellyfin-opencl-intel`; `/mnt/streaming/media` at `/data:ro`; libraries are `/data/media/movies` + `/data/media/tv` |
-| music | navidrome | `deluan/navidrome` | 4533 | mounts `/mnt/library/music` — the mergerfs pool, not a single disk |
-| music | slskd | `slskd/slskd` | — | `network_mode: container:gluetun` (cross-stack — `service:` only resolves inside one file), no ports and no network of its own; Caddy dials `slskd:5030` through the alias on the `/media` stack's gluetun. Firewalled on purpose — see gotcha 9 |
-| music | soulsync | `ghcr.io/nezreka/soulsync` | 8008 | reads Soulseek downloads from `/mnt/library/downloads/soulseek` (instant move) and the `*arr` completions from `/mnt/streaming/...` (cross-device copy — expected) |
+| music | navidrome | `deluan/navidrome` | 4533 | mounts `/mnt/library/music` — the mergerfs pool, not a single disk. Music apps should **not** point here; they point at `octo` |
+| music | octo | `ghcr.io/winters27/octo` | 5274 → 8080 | the Subsonic proxy: search past the library, stream the misses from YouTube, download the keeps. Reads `/mnt/library/music`, keeps settings in `/home/abed_23/apps/music/octo/config`. **This is the only music port anything should dial** |
+| music | octo-yt-dlp-shim | `ghcr.io/winters27/octo-yt-dlp-shim` | — | internal only; Octo dials `yt-dlp-shim:8080` through a `caddy_net` alias. Wraps yt-dlp so extractor breakage stays out of Octo. Named volumes `ytdlp-cache`, `ytshim-cache`, `ytdlp-bin` |
+| music | octo-sonic | `ghcr.io/winters27/octo-sonic` | — | internal only; reads each song once for transition profiles and "sounds alike". `read_only`, `mem_limit: 2g`, `cpus: 1`, runs as `${PUID}:${PGID}` — **not** the image's `nobody` default |
+| music | gluetun-proton | `qmcgaw/gluetun` | 5030 | **second tunnel.** ProtonVPN WireGuard, `VPN_PORT_FORWARDING=on` + `PORT_FORWARD_ONLY=on`, publishes 5030 and carries the `slskd` DNS alias. Owns `octo-slskd`'s namespace. Exists because Privado forwards no port |
+| music | octo-slskd | `slskd/slskd` | — | `network_mode: service:gluetun-proton` (same file, so `service:` is correct and `depends_on` works), no ports and no network of its own; Caddy dials `slskd:5030` through the alias on `gluetun-proton`. `SLSKD_VPN=true` + `SLSKD_VPN_PORT_FORWARDING=true` make it take Proton's forwarded port as its listen port. Octo drives it over the API |
 | misc | romm | `rommapp/romm` | 8091 → 8080 | retro game library; `/mnt/streaming/media/romm` at `/romm/library`; metadata from Hasheous, Playmatch, HLTB, Steam, Flashpoint, ScreenScraper, LaunchBox and RetroAchievements |
 | misc | romm-db | `mariadb` | — | RomM's database, healthchecked, `depends_on` gates RomM |
 | misc | shelfarr | `ghcr.io/pedro-revez-silva/shelfarr` | 5056 → 80 | book acquisition; `/mnt/streaming` at `/data`; `SOLID_QUEUE_IN_PUMA=1` |
@@ -98,6 +101,11 @@ Branches mount **before** the pool via `x-systemd.requires-mounts-for=`, and eve
 | productivity | bentopdf | `bentopdf/bentopdf` | 8086 → 8080 | |
 | productivity | freshrss | `lscr.io/linuxserver/freshrss` | 8087 → 80 | |
 | productivity | sharry | `eikek0/sharry` | 8090 → 9090 | file sharing; `/opt/sharry.conf` and `/data` under `/apps`; `/mnt/streaming/inbox` at `/inbox`; signup mode closed |
+| productivity | vikunja | `vikunja/vikunja:2.8` | 3456 | task buckets; **built-in MCP** at `/api/v2/mcp` (Streamable HTTP); runs as UID 1000, will not chown its own `files` dir |
+| productivity | vikunja-db | `postgres:18-alpine` | — | healthchecked, gates Vikunja; no host port |
+| productivity | outline | `outlinewiki/outline:1.13` | 3005 → 3000 | the archive wiki; **built-in MCP** at `/mcp` (Streamable HTTP), off until enabled in Settings → AI; **no local password login** — SMTP magic link or OIDC only; local file storage, no MinIO |
+| productivity | outline-db | `postgres:18-alpine` | — | healthchecked, gates Outline; no host port |
+| productivity | outline-redis | `redis:8-alpine` | — | `--appendonly yes`; no host port |
 | calendar | radicale | `ghcr.io/kozea/radicale` | 5232 | config + data on absolute host paths; healthcheck curls `http://localhost:5232/` |
 | calendar | calendar-dav-mcp | `ghcr.io/philflowio/dav-mcp:4.1.1` | — | no published port; `PORT=8811` on `caddy_net` only; `depends_on: radicale (service_healthy)` |
 | monitoring | beszel | `henrygd/beszel` | — | no host port; Caddy proxies to it on `caddy_net` |
@@ -122,7 +130,7 @@ Branches mount **before** the pool via `x-systemd.requires-mounts-for=`, and eve
 | AI | searxng | `searxng/searxng` | 8082 → 8080 | web search backend; `settings.yml` mounted `:ro` (untracked) |
 | AI | playwright | `mcr.microsoft.com/playwright:v1.60.0-noble` | — | JS-rendering page loader; serves `run-server` on 3000, OWUI dials `ws://playwright:3000`; `mem_limit: 1g` |
 
-Ports here are the **host-side** mappings. Reverse-proxy hostnames are defined in the host-only Caddyfile, not in this repo. For reference, that Caddyfile currently maps: `movies`→jellyfin, `radarr`, `sonarr`, `prowlarr`, `seerr`, `transmission`→gluetun:9091, `logs`→beszel:8090, `music`→navidrome, `slskd`→gluetun:5030 (via a network alias, so the Caddyfile line itself never changed), `soulsync`, `budget`→actual-server, `dockhand`, `passwords`→vaultwarden:80, `omni`→omni-tools:80, `pdf`→bentopdf:8080, `rss`→freshrss:80, `tdarr`→tdarr:8265. `open-webui` is deliberately **absent** from that list — it has no public hostname and is reached directly on port 8081. (`sharry` also exposes `SHARRY_BASE_URL` on port 8090.)
+Ports here are the **host-side** mappings. Reverse-proxy hostnames are defined in the host-only Caddyfile, not in this repo. For reference, that Caddyfile currently maps: `movies`→jellyfin, `radarr`, `sonarr`, `prowlarr`, `seerr`, `transmission`→gluetun:9091, `logs`→beszel:8090, `music`→navidrome, `slskd`→gluetun-proton:5030 (via a network alias on the `/music` stack's Proton tunnel, so the Caddyfile line itself never changed), `octo`→octo:5274, `budget`→actual-server, `dockhand`, `passwords`→vaultwarden:80, `omni`→omni-tools:80, `pdf`→bentopdf:8080, `rss`→freshrss:80, `tdarr`→tdarr:8265. `open-webui` is deliberately **absent** from that list — it has no public hostname and is reached directly on port 8081. (`sharry` also exposes `SHARRY_BASE_URL` on port 8090.)
 
 Two more names exist that are **not** in this repo's control but are in active use, so don't be surprised by them: `budget.bigdaddyz.com` (used by `actual-mcp` to reach Actual Budget) and `tts.bigdaddyz.com` (text-to-speech, which wakes the GPU Matrix through `doormouse`). A `/calendar/caddy/calendar.caddyfile` is allowlisted in `.gitignore` but has **not** been committed yet — if you add it, it becomes tracked automatically.
 
@@ -238,7 +246,7 @@ Two deviations from `/home/abed_23/apps/<stack>/<app>/...`:
 
 Secrets (API tokens, VPN keys, passwords) are **never** stored in GitHub. They are manually entered into the Dockhand Web UI under the **Environment / .env** tab for each specific stack. Dockhand encrypts them and injects them at runtime.
 
-Variables referenced across the stacks: `PUID`, `PGID`, `TZ`, `PRIVADO_USER`, `PRIVADO_PASSWORD`, `PRIVADO_COUNTRY`, `SERVER_CITY`, `IP`, `IP_1`, `IP_ADDRESS_1`, `IP_ADDRESS_2`, `WEBUI_SECRET_KEY`, `VAULTWARDEN_DOMAIN`, `SHARRY_BASE_URL`, `BESZEL_APP_URL`, `BESZEL_HUB_URL`, `BESZEL_TOKEN`, `BESZEL_KEY`, `CLOUDFLARE_TUNNEL_TOKEN`, `PANGOLIN_ENDPOINT`, `SITE_ID`, `SITE_SECRET`, `OPEN_TERMINAL_API_KEY`, `ACTUAL_PASSWORD`, `BEARER_TOKEN`, `CALDAV_USERNAME`, `CALDAV_PASSWORD`, `DAVMCP_BEARER_TOKEN`, `GRAFANA_MCP_TOKEN`, `GRAFANA_MCP_SERVER_TOKEN`, `TRACEARR_RO_PASSWORD`, `DB_PASSWORD`, `JWT_SECRET`, `COOKIE_SECRET`, `BETTER_AUTH_SECRET`, `ROMM_DB_PASSWORD`, `ROMM_DB_ROOT_PASSWORD`, `ROMM_AUTH_SECRET_KEY`, `SCREENSCRAPER_USER`, `SCREENSCRAPER_PASSWORD`, `RETROACHIEVEMENTS_API_KEY`.
+Variables referenced across the stacks: `PUID`, `PGID`, `TZ`, `PRIVADO_USER`, `PRIVADO_PASSWORD`, `PRIVADO_COUNTRY`, `SERVER_CITY`, `IP`, `IP_1`, `IP_ADDRESS_1`, `IP_ADDRESS_2`, `WEBUI_SECRET_KEY`, `VAULTWARDEN_DOMAIN`, `SHARRY_BASE_URL`, `BESZEL_APP_URL`, `BESZEL_HUB_URL`, `BESZEL_TOKEN`, `BESZEL_KEY`, `CLOUDFLARE_TUNNEL_TOKEN`, `PANGOLIN_ENDPOINT`, `SITE_ID`, `SITE_SECRET`, `OPEN_TERMINAL_API_KEY`, `ACTUAL_PASSWORD`, `BEARER_TOKEN`, `CALDAV_USERNAME`, `CALDAV_PASSWORD`, `DAVMCP_BEARER_TOKEN`, `GRAFANA_MCP_TOKEN`, `GRAFANA_MCP_SERVER_TOKEN`, `TRACEARR_RO_PASSWORD`, `DB_PASSWORD`, `JWT_SECRET`, `COOKIE_SECRET`, `BETTER_AUTH_SECRET`, `ROMM_DB_PASSWORD`, `ROMM_DB_ROOT_PASSWORD`, `ROMM_AUTH_SECRET_KEY`, `SCREENSCRAPER_USER`, `SCREENSCRAPER_PASSWORD`, `RETROACHIEVEMENTS_API_KEY`, `SUBSONIC_ADMIN_USERNAME`, `SUBSONIC_ADMIN_PASSWORD`, `SLSKD_USERNAME`, `SLSKD_PASSWORD`, `SLSKD_SOULSEEK_USERNAME`, `SLSKD_SOULSEEK_PASSWORD`, `PROTON_WIREGUARD_PRIVATE_KEY`, `PROTON_COUNTRY`, `GLUETUN_PROTON_CONTROL_API_KEY`, `LASTFM_API_KEY`, `LASTFM_API_SECRET`, `LIDARR_URL`, `LIDARR_API_KEY`.
 
 Notes on that list:
 
@@ -246,6 +254,9 @@ Notes on that list:
 * `IP` and `IP_1` are both in use and are not interchangeable: `playwright` binds `--host ${IP}` and `llama-embed` binds `--host ${IP_1}`. Both must exist in the AI stack's environment or those two containers fail to start.
 * `BEARER_TOKEN` (Actual MCP) and `DAVMCP_BEARER_TOKEN` (calendar MCP) are two *different* tokens. They are also stored in Open WebUI under Integrations, so a rotation means editing both places.
 * `GRAFANA_MCP_TOKEN` is a Grafana service-account token; `GRAFANA_MCP_SERVER_TOKEN` authenticates clients against `mcp-grafana` itself. Rotating one does not rotate the other.
+* The `/music` stack's Octo vars are **the same strings** as the ones the old SoulSync/slskd pair used, deliberately, so nothing in Dockhand has to be re-entered: `SLSKD_SOULSEEK_USERNAME` / `SLSKD_SOULSEEK_PASSWORD` are the Soulseek *network* account (unchanged), and `SLSKD_USERNAME` / `SLSKD_PASSWORD` are slskd's *own* web/API login, which Octo authenticates against. One password is used by two containers — `octo` (`Soulseek__Password`) and `octo-slskd` (`SLSKD_PASSWORD`) — so a rotation means changing it once in Dockhand and recreating both.
+* `SUBSONIC_ADMIN_USERNAME` / `SUBSONIC_ADMIN_PASSWORD` are a **Navidrome** admin account, used by Octo to read the library and request rescans, and also to sign in to Octo's dashboard on 5274. If Navidrome's admin password ever changes, change it here too or the dashboard locks you out.
+* `PROTON_WIREGUARD_PRIVATE_KEY`, `PROTON_COUNTRY` and `GLUETUN_PROTON_CONTROL_API_KEY` are **new, and only for the `/music` stack** — they belong in that stack's Dockhand environment, not `/media`'s. `PROTON_WIREGUARD_PRIVATE_KEY` comes from a Proton WireGuard config generated with **NAT-PMP enabled**; `PROTON_COUNTRY` defaults to `Netherlands` and can be left unset; `GLUETUN_PROTON_CONTROL_API_KEY` is any 16+ character secret and is used by two containers at once (gluetun's control-server role and slskd's client key), so it must be the same value in both places — which it is, because both read this one variable. Generate one with `docker run --rm qmcgaw/gluetun genkey`.
 * `CALDAV_USERNAME` / `CALDAV_PASSWORD` are the Radicale credentials `calendar-dav-mcp` uses to log in. The real Radicale password file (`calendar/radicale/config/users`) is deliberately **not** tracked — only `users.example` is.
 
 ### 4. Tdarr pipeline
@@ -296,23 +307,33 @@ Neither `searxng` nor `playwright` rides gluetun: both are plain `caddy_net` con
 
 `streaming/docker-compose.yml` mounts `/home/abed_23/apps/streaming/jellyseerr/config` for the service called `seerr`. That is not a typo to fix: the folder is where the config lives, and pointing it at a new path would present you with an empty, unconfigured Seerr. Same reasoning as the doubled `tdarr` path.
 
-### 9. slskd rides `/media`'s tunnel, and that tunnel will never forward a port
+### 9. Two gluetun tunnels: Privado for torrents, Proton for Soulseek
 
-`/music`'s `slskd` has no tunnel of its own: it sets `network_mode: "container:gluetun"` and joins the `gluetun` container defined in `/media`. That is the only form that works between two compose projects — `service:gluetun` only resolves inside a single file. One Privado connection serves torrents and Soulseek both. Everything below follows from that:
+Until recently `/music`'s `slskd` rode `/media`'s `gluetun` on PrivadoVPN. It cannot any more, because a gluetun container is **one** tunnel with **one** provider config, and Privado has no port forwarding — so slskd was permanently firewalled. There are now two independent tunnels:
 
-* **A namespace has one set of ports and one DNS name.** So `gluetun` publishes `5030` and carries `networks.caddy_net.aliases: [slskd]`, and both of those lines live in `/media` even though they exist for `/music`. Expected, not a mistake — but it does mean the two stacks are not independent: media maintenance takes Soulseek down, and changing the VPN provider changes torrents and Soulseek together.
-* **The cross-stack dependency is invisible to Compose.** There is no `depends_on` between projects. On boot, if `gluetun` isn't up yet, slskd's start fails and Docker's restart policy retries it with backoff until it lands. The nastier case: if `gluetun` is ever *recreated*, slskd keeps running inside the old, dead namespace — no network, no error, no log line. Fix it with `docker compose up -d --force-recreate slskd` in the music stack.
-* **No port forwarding, ever, on Privado.** `50300` is deliberately published nowhere — nothing forwards it, and an inbound packet arriving on the tunnel would land inside the namespace directly with no Docker mapping at all. So slskd is *firewalled*: it can only reach peers that already have an open listening port, search results are thinner, and users who block leechers skip it outright. That is the accepted trade for not handing the home IP to every stranger it downloads from.
-* **Do not "fix" that with `SLSKD_VPN_PORT_FORWARDING=true`.** With port forwarding enabled, slskd waits for gluetun to hand it a port before connecting; Privado never hands one over, so slskd would wait forever and never reach the Soulseek server. Worse than firewalled.
-* **The Caddyfile line depends on that alias.** `slskd` has no network interface of its own, so `/media`'s `gluetun` carries the `slskd` alias and Caddy's `reverse_proxy slskd:5030` resolves through it. If slskd returns 502, check that alias first.
-* **The killswitch is gluetun's, not slskd's.** slskd has an optional `SLSKD_VPN` integration that polls gluetun's control server and connects/disconnects from Soulseek based on tunnel state. It is deliberately **not** configured: gluetun's firewall already drops every packet that isn't on `tun0`, so there is nothing to leak, and the integration only adds a way to end up with slskd refusing to connect whenever the control server is unhappy.
-* **The web UI has no password.** `music/slskd/slskd.example.yml` ships `authentication.disabled: true`, and the host-only Caddyfile gives it a public hostname. That is a Soulseek client with full share and download control reachable from the internet. Set `disabled: false` plus credentials, and keep the `api_keys` entry so SoulSync can still call the API.
+| Tunnel | Provider | Owns | Port forwarding |
+| --- | --- | --- | --- |
+| `/media` `gluetun` | PrivadoVPN, OpenVPN | `transmission` | none (provider cannot) |
+| `/music` `gluetun-proton` | ProtonVPN, WireGuard | `octo-slskd` | **on**, one random port per session |
+
+Everything that follows from that:
+
+* **The `slskd` DNS alias moved to `gluetun-proton`.** A namespace has one set of ports and one DNS name, and the alias has to sit on whichever container owns it. Caddy's `reverse_proxy slskd:5030` and Octo's `Soulseek__BaseUrl=http://slskd:5030` both resolve through it, so **a missing alias shows up as a 502 or as Octo saying slskd is unreachable**, not as an error in the logs.
+* **`5030` is published by `gluetun-proton`, not `/media`'s `gluetun`.** Publishing it in both would collide. `/media`'s gluetun no longer publishes it at all.
+* **`network_mode: service:gluetun-proton`, not `container:`.** The cross-project form was only needed while the tunnel lived in `/media`. Now that both are in one file, `service:` is correct and it buys a real `depends_on` — so the tunnel starts first, and recreating the tunnel recreates slskd with it instead of stranding it on a dead namespace.
+* **`SLSKD_VPN_PORT_FORWARDING=true` is right here, and was wrong before.** The old rule was "never set it, Privado never hands over a port and slskd would wait forever". That is still true of Privado and still the reason this second tunnel exists. Proton *does* hand over a port, so the flag is now what makes it work: slskd polls gluetun's `GET /v1/portforward`, takes the port, sets its Soulseek listen port, and repeats on every reconnect.
+* **`NAT-PMP` must be on in the Proton WireGuard config itself.** `WIREGUARD_PRIVATE_KEY` comes from Proton's account page, and the config has to be generated with `NAT-PMP (Port Forwarding)` ticked under "Select VPN options". Without it the tunnel connects and forwards nothing, and slskd sits waiting for a port that never arrives. This is the single easiest way to break the whole thing.
+* **`PORT_FORWARD_ONLY=on` is why it never lands on a non-P2P server.** Proton only forwards on P2P servers; the filter pins gluetun to those.
+* **gluetun's control server needs an auth role even for localhost.** Since gluetun v3.39.1 every route requires authentication, so `HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE` holds an apikey and slskd sends it as `SLSKD_VPN_GLUETUN_API_KEY`. Both must be the same value — one variable, `GLUETUN_PROTON_CONTROL_API_KEY`, feeds both.
+* **The two stacks are independent again.** Media maintenance no longer takes Soulseek down, and changing one VPN provider no longer changes the other. That is the point of the split, and it is worth two containers.
+* **Private trackers see two egress IPs.** Torrent traffic leaves via Privado, Soulseek via Proton. If a tracker whitelists IPs or flags multi-IP accounts, check which one it is looking at before you join.
+* **The web UI has no password by default.** `music/slskd/slskd.example.yml` shows `authentication.disabled` and Octo signs in as slskd's administrator with `SLSKD_USERNAME` / `SLSKD_PASSWORD`, so a real login is expected. The Caddy `slskd` hostname still resolves here. Either set the login, or drop the `slskd` hostname from the Caddyfile — it is not a UI anyone needs to open.
 
 ### 10. `/mnt/library` is a mergerfs pool, not a disk
 
 `/mnt/library` is mergerfs: it takes `/mnt/ssd1tb` and `/mnt/hdd1tb` and presents them as one directory tree. Each individual **file** lives entirely on one drive; nothing is striped or spanned. That is the whole point — a dead drive costs you its own contents, not the entire library.
 
-* **Never point a volume at `/mnt/ssd1tb` or `/mnt/hdd1tb` directly.** Only ever the pool. Writing to a branch behind mergerfs's back creates the classic two-rival-albums problem. `navidrome`, `slskd` and `soulsync` all mount `/mnt/library/music`, so every one of them sees the whole pool.
+* **Never point a volume at `/mnt/ssd1tb` or `/mnt/hdd1tb` directly.** Only ever the pool. Writing to a branch behind mergerfs's back creates the classic two-rival-albums problem. `navidrome`, `octo`, `octo-slskd`, `octo-yt-dlp-shim` and `octo-sonic` all mount `/mnt/library/music`, so every one of them sees the whole pool.
 * **Never span drives with LVM or RAID 0 instead.** That *is* striping: one drive fails, everything is gone.
 * **Order matters in `/etc/fstab`.** Branches first, pool last, and the pool line carries `x-systemd.requires-mounts-for=/mnt/ssd1tb` and `...=/mnt/hdd1tb` so systemd won't mount the pool over empty mount points.
 * **`category.create=epmfs` keeps an artist's folder on one drive.** New content goes to the drive that already holds that path, so albums and photo years don't get split down the middle.
@@ -400,6 +421,41 @@ Thirteen Grafana-managed alert rules route to the `Discord` contact point (`disa
 * **Caddy metric trap:** Caddy does not export `caddy_http_responses_total`; alert and query rules must use `caddy_http_request_duration_seconds_count{handler="subroute"}`.
 * **Sparse security counters:** Keep `no_data_state: OK` and let Grafana's threshold condition check `> 0` rather than putting `> 0` inside PromQL, or quiet periods leave rules stuck in `NoData`. Use `(?i)` on CrowdSec scenario regexes because some scenario names are uppercase.
 * **Host `ufw` vs `node-exporter`:** Because `node-exporter` uses `network_mode: host` and Prometheus scrapes it via `host.docker.internal:9100`, enabling host `ufw` causes 10-second scrape timeouts unless the Docker bridge subnet is allowed to reach the host.
+
+### 14. Vikunja (tasks) + Outline (archive), and both speak MCP to Open WebUI
+
+Division of labour: **Vikunja holds pending work** (project → task → subtask, with due dates and reminders) and **Outline holds the state** (one doc per project, append-only `## Log` section). A task's Markdown description carries the link to its Outline doc. Vikunja's task descriptions and comments are stored as **HTML**, so anything writing them should use the v2 API's `?format=markdown` — otherwise the agent reads and writes tag soup.
+
+* **Two MCP endpoints, no containers.** `vikunja` serves Streamable HTTP at `/api/v2/mcp` (Vikunja 2.7.0+). `outline` serves Streamable HTTP at `/mcp`. That is the only transport Open WebUI accepts — no `mcpo` proxy needed for either.
+* **Open WebUI wiring.** Admin → Settings → Integrations → External Tool Servers → Add Connection, Type **MCP (Streamable HTTP)**. Inside `caddy_net` use `http://vikunja:3456/api/v2/mcp` and `http://outline:3000/mcp`. Auth is **Bearer**, with the key field filled in — selecting Bearer with an empty key sends `Authorization: Bearer` and every server rejects it.
+* **Vikunja tokens come from Settings → MCP,** not Settings → API Tokens. The MCP page offers read-only / typed read+write / full access presets. Read-only is the trap: the agent can summarize but silently fails to archive.
+* **Outline's MCP is off by default.** An admin toggles it on in Settings → AI. Header auth uses a key from Settings → API Keys as `Authorization: Bearer <key>`. If the built-in endpoint refuses that key, stop debugging and switch to the community container (comment block in `productivity/docker-compose.yml`) which also speaks streamable-http.
+* **Outline has no local password login.** It needs SMTP (email magic link) or an OIDC provider. Without one there is no way in. With SMTP configured, seed the first admin with `docker exec -it outline node build/server/scripts/seed.js you@example.com` and read the login link out of `docker logs outline`.
+* **Outline no longer needs MinIO.** `FILE_STORAGE=local` plus `FILE_STORAGE_LOCAL_ROOT_DIR=/var/lib/outline/data` is enough; the host dir must be writable by **UID 1001**.
+* **`FORCE_HTTPS=false` behind Caddy.** The default `true` fights the proxy and produces a redirect loop.
+* **Postgres 18 moved `PGDATA`.** It is now `/var/lib/postgresql/18/docker` and the image's `VOLUME` is `/var/lib/postgresql`. Bind-mounting the old `/var/lib/postgresql/data` path silently creates an anonymous volume, so the database looks empty after every recreate. Both `vikunja-db` and `outline-db` mount the **parent** directory for that reason.
+* **Vikunja will not chown its own files dir.** It runs as UID 1000 and expects the host directory to already belong to it; otherwise uploads fail with permission errors. Host setup is in the comment block at the top of the Vikunja service.
+* **Ports.** Vikunja publishes 3456. Outline would want 3000, which Dockhand owns, so it publishes **3005**. Caddy should still dial `outline:3000` over `caddy_net` like every other stack.
+* **Registration stays open once.** `VIKUNJA_SERVICE_ENABLEREGISTRATION` is `"true"` so the first account can be created; set it to `"false"` immediately after, or anyone who reaches the hostname can register.
+* **`VIKUNJA_SERVICE_PUBLICURL` must be the browser-facing URL,** not a container name — CORS is on by default and refuses anything else.
+* **Outline attaches to whatever `OUTLINE_BASE_URL` says.** Magic-link emails and attachment URLs are built from it, so a wrong value breaks login rather than just looking wrong.
+
+### 15. Octo sits in front of Navidrome, and every rule below bites at least once
+
+Octo is not another music server. It is a Subsonic-API **proxy** that answers on 5274, enriches what it passes through to Navidrome on 4533, and writes the songs you keep into the same library folder. Four containers, one of them optional-looking but load-bearing.
+
+* **Music apps point at 5274, not 4533.** An app pointed at Navidrome still works and still shows the library — which is exactly why this is easy to get wrong for a week. You get no search past the library, no instant play of songs you don't own, no heart-to-download.
+* **It replaces SoulSync AND the standalone slskd.** `octo-slskd` is the same `slskd/slskd` image in the same gluetun namespace; what changed is that Octo drives it through `/api/v0/session` and `SLSKD_REMOTE_CONFIGURATION`. Two slskd containers on one Soulseek account get throttled or refused, so the old `slskd` and `soulsync` blocks are commented out rather than left running. Rollback = comment `octo`/`octo-slskd`, uncomment the two old blocks.
+* **`SLSKD_DOWNLOADS_DIR=/music` must stay, and must not be overridden in `slskd.yml`.** Octo only finds a finished download because slskd writes it into the folder Octo mounts. slskd's YAML beats its environment, so a `directories.downloads` line in `slskd.yml` silently breaks every download while slskd itself reports success. Octo's startup banner says `slskd downloads dir … (MISCONFIGURED)` when it sees this.
+* **`octo-sonic` runs as `${PUID}:${PGID}`, not the image's default.** The image ships `USER 65534:65534`; `/mnt/library/music` on the pool belongs to `${PUID}`, so as `nobody` it can read nothing and "sounds alike" radio quietly returns nothing. Upstream's own compose sets `SONIC_USER` for this reason.
+* **`Soulseek__CheckListenPort=false` is deliberate.** The port test reports the address Octo's request came from, and Octo is **not** in the VPN while slskd is — so the answer describes the wrong machine. Leaving it on produces a scary "your port is closed" that is not true.
+* **The `caddy_net` aliases are load-bearing.** Octo dials `http://yt-dlp-shim:8080` and `http://octo-sonic:8080`, but the services are named `octo-yt-dlp-shim` and `octo-sonic`. `aliases: [yt-dlp-shim]` on the shim is what makes the first name resolve; drop it and streaming every outside song fails.
+* **`octo-slskd` has no network of its own** — same rule as gotcha 9. Caddy reaches it as `slskd:5030` through `gluetun-proton`'s `caddy_net` alias. It is `network_mode: service:gluetun-proton` inside the same file, so `depends_on` covers boot order and recreating the tunnel recreates slskd with it — the old "stranded on a dead namespace" failure mode is gone with the split.
+* **AcoustID is a clock, not an option.** Download verification fingerprints each file and, from **2027-01-01**, needs a free AcoustID account connected on the dashboard (Soulseek → Verify downloads → Connect AcoustID). Until then Octo's published image carries its own application key and verification works with no setup.
+* **Last.fm API keys need Last.fm Pro since 2026-12-01.** Without a key nothing breaks: search falls back to Deezer and radio is thinner. But do not expect a free Last.fm account to power radio the way it used to.
+* **Usenet is reachable only through Lidarr**, and Octo does not configure Lidarr's indexers or download client. Lidarr sits last in the heart-priority list and works at **album** level: a track heart fetches the whole album, and Octo deletes the tracks you already own. Whatever Lidarr brings still goes through the same AcoustID and spectrum checks as a Soulseek download.
+* **Octo's settings live on the OS disk, not the pool** — `/home/abed_23/apps/music/octo/config` (JSON, caches, trash) and `/home/abed_23/apps/music/octo/slskd` (slskd's SQLite). Same reasoning as gotcha 10. Do not move them onto `/mnt/library`.
+* **Update via the dashboard, not by editing the image tag.** The images are pinned to the release in `OCTO_IMAGE_TAG`'s default; Octo checks GitHub every 6 hours and the dashboard reports new releases. Bumping the tag by hand is fine too, but nothing else in the repo needs to change — all three sidecars share the one tag.
 
 ## 🚀 How to update a service
 

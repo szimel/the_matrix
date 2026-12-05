@@ -7,17 +7,28 @@
 # copies of the same album and no way to tell which one the scanner saw.
 #
 #   HOST                                     CONTAINER
-#   /mnt/library/music                       /music        (navidrome, soulsync)
-#   /mnt/library/music                       /uploads      (slskd shares this)
-#   /mnt/library/songs                       /app/Staging  (soulsync)
-#   /mnt/library/downloads/soulseek          /downloads    (slskd)
-#   /mnt/streaming/transmission/complete/soulsync   /app/transmission
-#   /mnt/streaming/sabnzbd/complete/soulsync        /app/sabnzbd
+#   /mnt/library/music                       /music        (navidrome, octo, octo-slskd, yt-dlp-shim)
+#   /mnt/library/music                       /share        (octo-slskd shares this, read-only)
+#   /mnt/library/music                       /music:ro     (octo-sonic)
+#   /mnt/library/songs                       /app/Staging  (soulsync -- OFF, see below)
+#   /mnt/library/downloads/soulseek          /downloads    (legacy slskd -- OFF, see below)
+#   /mnt/streaming/transmission/complete/soulsync   /app/transmission  (soulsync -- OFF)
+#   /mnt/streaming/sabnzbd/complete/soulsync        /app/sabnzbd       (soulsync -- OFF)
 #
-# The last two are worth noticing: completed music downloads still land on the
-# STREAMING drive, so Soulsunc pulling those into /mnt/library is a real
-# cross-device copy. Soulseek's own downloads live on the pool, so those moves
-# stay instant.
+# SoulSync and the standalone slskd are both commented out. Octo replaces them
+# with a stack of its own:
+#
+#   music apps -> octo :5274 -> navidrome (the library)
+#                            -> yt-dlp-shim    instant streaming from YouTube
+#                            -> octo-slskd     Soulseek downloads (via gluetun-proton)
+#                            -> octo-sonic     "sounds alike" + transitions
+#
+# gluetun-proton is this stack's OWN tunnel, separate from /media's Privado one.
+# It exists so slskd can be connectable: Privado forwards no port, Proton does.
+# transmission keeps riding /media's tunnel; nothing here touches it.
+#
+# Point music apps at Octo on 5274, NOT at Navidrome on 4533. An app pointed at
+# Navidrome directly gets the library and nothing Octo adds.
 
 services:
   navidrome:
@@ -39,68 +50,403 @@ services:
     networks:
       - caddy_net
 
-  slskd:
-    image: slskd/slskd:latest
-    container_name: slskd
-    environment:
-      - PUID=${PUID}
-      - PGID=${PGID}
-      - TZ=${TZ}
-    volumes:
-      - /home/abed_23/apps/music/slskd:/app
-      - /mnt/library/downloads/soulseek:/downloads
-      - /mnt/library/music:/uploads
-    # Rides /media's existing gluetun instead of carrying its own tunnel.
-    # `container:gluetun` is the only form that works across compose projects —
-    # `service:gluetun` only resolves inside a single file.
-    #
-    # Accepted consequences (all of them live in media/docker-compose.yml):
-    #   - gluetun publishes 5030 and carries the `slskd` network alias, because
-    #     a namespace has one set of ports and one DNS name
-    #   - no depends_on across projects: if gluetun isn't up at boot, this
-    #     container fails to start and Docker retries with backoff
-    #   - if gluetun is ever recreated, this one is stranded on a dead
-    #     namespace — fix with `docker compose up -d --force-recreate slskd`
-    #
-    # No `ports:` and no `networks:` here: both belong to the container that
-    # owns the namespace, and Compose refuses to combine network_mode with
-    # networks anyway.
-    #
-    # Privado offers no port forwarding, so the Soulseek listen port is not
-    # published anywhere and the client stays "firewalled" on the network:
-    # it can reach peers that have an open port, and peers that only accept
-    # open-port clients skip it. Accepted trade — slower downloads in exchange
-    # for not handing the home IP to every stranger it downloads from.
-    # If a forwarding provider ever replaces Privado: add
-    # FIREWALL_VPN_INPUT_PORTS=<port> to gluetun and set soulseek.listen_port
-    # in slskd.yml to the same number.
-    network_mode: "container:gluetun"
+  # ---- Octo: the Subsonic proxy that adds search, streaming and downloads ----
+  # Runs in front of navidrome above. It answers the Subsonic API on 5274, adds
+  # songs you do not own (streamed from YouTube) and writes the ones you keep
+  # into /mnt/library/music, then asks navidrome to rescan.
+  octo:
+    image: ghcr.io/winters27/octo:${OCTO_IMAGE_TAG:-2026.12.02}
+    container_name: octo
     restart: unless-stopped
     stop_grace_period: 30s
-
-  soulsync:
-    image: ghcr.io/nezreka/soulsync:latest
-    container_name: soulsync
-    environment:
-      - PUID=${PUID}
-      - PGID=${PGID}
-      - TZ=${TZ}
-    volumes:
-      - /home/abed_23/apps/music/soulsync/config:/app/config
-      - /home/abed_23/apps/music/soulsync/logs:/app/logs
-      - /home/abed_23/apps/music/soulsync/data:/app/data
-      - /mnt/library/downloads/soulseek:/app/downloads
-      - /mnt/streaming/sabnzbd/complete/soulsync:/app/sabnzbd
-      - /mnt/streaming/transmission/complete/soulsync:/app/transmission
-      - /mnt/library/music:/music
-      - /mnt/library/songs:/app/Staging
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     ports:
-      - 8008:8008
-    restart: unless-stopped
-    stop_grace_period: 30s
+      # The only port a music app ever needs. Nothing else in this stack is published.
+      - 5274:8080
+    environment:
+      - TZ=${TZ}
+      # Navidrome, as Octo's container sees it on caddy_net. Never localhost:
+      # inside the container that is Octo itself.
+      - Subsonic__Url=http://navidrome:4533
+      # A Navidrome admin account. Lets Octo read the music folder and ask for
+      # rescans on its own. Its own dashboard sign-in uses the same login.
+      - Subsonic__AdminUsername=${SUBSONIC_ADMIN_USERNAME:-admin}
+      - Subsonic__AdminPassword=${SUBSONIC_ADMIN_PASSWORD:-}
+      # Never adopt a download path from Navidrome: it reports /music, and that
+      # is what /mnt/library/music is mounted as below, so the two agree.
+      - Subsonic__AutoDetectDownloadPath=false
+      # Where finished downloads land, as this container sees it. The host side
+      # of that mount is the only path you ever change (the volume below).
+      - Library__DownloadPath=/music
+      - Subsonic__FolderStructure=Organized
+      # A heart on an outside song downloads it. A heart on a song already in
+      # the library is just a Navidrome favorite.
+      - Subsonic__DownloadOnStar=true
+      - Subsonic__DownloadAlbumOnStar=true
+      - Subsonic__DownloadAlbumOnSongStar=false
+      # Playback never writes a file by itself. Turn this on to keep everything
+      # played from outside the library.
+      - Subsonic__DownloadOnPlay=false
+      - Subsonic__SkipOwnedSongs=true
+      # YouTube downloads land as Opus (YouTube's own audio, not re-encoded).
+      # Use M4A if a player cannot handle Opus, MP3 if it can handle nothing else.
+      - Subsonic__YouTubeDownloadFormat=Opus
+      # --- Soulseek: the octo-slskd sidecar below ---
+      - Soulseek__BaseUrl=http://slskd:5030
+      # slskd's own web/API login (NOT the Soulseek account -- see octo-slskd).
+      - Soulseek__Username=${SLSKD_USERNAME:-slskd}
+      # Must match SLSKD_PASSWORD below. Left at slskd's own default until you
+      # set a real one in Dockhand -- set both, they are the same secret.
+      - Soulseek__Password=${SLSKD_PASSWORD:-slskd}
+      # OFF, and it must stay off here. Octo tests the port from ITS OWN address,
+      # and Octo is NOT in the VPN while slskd is: the answer describes the wrong
+      # machine and the dashboard would report a closed port that is really open.
+      - Soulseek__CheckListenPort=false
+      # Share the library back, read-only. On here so the switch starts on: many
+      # Soulseek users refuse to send files to someone who shares nothing.
+      - Soulseek__ShareLibrary=true
+      - Soulseek__SharedFolders=[Music]/share
+      # Downloads may transfer 3 at a time; files move into the library one by one.
+      - Soulseek__ParallelDownloads=3
+      - Soulseek__AlbumFolders=true
+      # Never grab a cover version, a karaoke track or an instrumental, and keep
+      # such results out of search, radio and charts.
+      - Soulseek__SkipCoversAndInstrumentals=true
+      # Fingerprint each finished file with AcoustID (and check a "lossless" file
+      # is not really a transcoded MP3) before it joins the library. From
+      # 2027-01-01 AcoustID needs a free account connected on the dashboard.
+      - Soulseek__VerifyDownloads=true
+      # --- Lidarr: the Usenet path ---
+      # Only used if LIDARR_URL is set in Dockhand. Lidarr is album-level and
+      # last in the priority list; Octo does not configure its indexers or
+      # download client. See the README for what Usenet can and cannot do here.
+      - Lidarr__BaseUrl=${LIDARR_URL:-}
+      - Lidarr__ApiKey=${LIDARR_API_KEY:-}
+      # --- Last.fm: radio and scrobbling ---
+      # Optional. API keys need Last.fm Pro since 2026-12-01; without a key
+      # search falls back to Deezer and radio is degraded, nothing breaks.
+      - LastFm__ApiKey=${LASTFM_API_KEY:-}
+      - LastFm__ApiSecret=${LASTFM_API_SECRET:-}
+      # --- sidecars ---
+      - YouTube__ShimUrl=http://yt-dlp-shim:8080
+      - RadioSources__SonicUrl=http://octo-sonic:8080
+      - RadioSources__SoundsAlike=true
+      # --- dashboard ---
+      - Admin__SignIn=required
+      - Updates__Check=true
+      # Docker keeps 3 x 10 MB of log per container; the caps live in logging above.
+      - LOG_LEVEL_ASPNETCORE=Warning
+      - LOG_LEVEL_HTTPCLIENT=Warning
+    volumes:
+      # The library itself: Octo files finished downloads here and reads what
+      # navidrome scans. Same host dir as navidrome's /music, deliberately.
+      - /mnt/library/music:/music
+      # Settings, caches, held files, the trash. Survives `docker compose up -d`.
+      - /home/abed_23/apps/music/octo/config:/app/config
+    depends_on:
+      # The shim only, deliberately. `octo-slskd` rides gluetun's namespace from
+      # another compose project, so it can fail to start on its own; Octo copes
+      # with an unreachable slskd (it says so on the dashboard) and should not be
+      # held down by it.
+      - octo-yt-dlp-shim
     networks:
       - caddy_net
+
+  # Wraps yt-dlp behind two HTTP endpoints (/search, /stream). Octo streams
+  # outside songs through it. Its own container keeps yt-dlp's extractor
+  # breakage away from Octo, and it updates itself when YouTube changes.
+  octo-yt-dlp-shim:
+    image: ghcr.io/winters27/octo-yt-dlp-shim:${OCTO_IMAGE_TAG:-2026.12.02}
+    container_name: octo-yt-dlp-shim
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      - TZ=${TZ}
+      # Root the shim's /download endpoint may write under; matches the mount below.
+      - DOWNLOAD_ROOT=/music
+      # Run yt-dlp from the named volume, not the copy baked into the image, so
+      # its self-update survives the container being recreated.
+      - YTDLP_PATH=/opt/ytdlp/yt-dlp
+      - META_DB_PATH=/var/lib/ytshim/meta.db
+      - SHIM_THREADS=128
+      - MAX_CONCURRENT_YTDLP=5
+    volumes:
+      - /mnt/library/music:/music
+      - ytdlp-cache:/root/.cache/yt-dlp
+      - ytshim-cache:/var/lib/ytshim
+      - ytdlp-bin:/opt/ytdlp
+    networks:
+      caddy_net:
+        # Octo dials it as `yt-dlp-shim`, which is what its own compose file calls
+        # the service. Without this alias the name would not resolve and every
+        # outside song would fail to stream.
+        aliases:
+          - yt-dlp-shim
+
+  # Reads each song once: its transition profile (for track blending in the Octo
+  # apps) and how it sounds (for "sounds alike" radio). Read-only on the music.
+  octo-sonic:
+    image: ghcr.io/winters27/octo-sonic:${OCTO_IMAGE_TAG:-2026.12.02}
+    container_name: octo-sonic
+    restart: unless-stopped
+    init: true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      - TZ=${TZ}
+      - MUSIC_ROOT=/music
+      - ANALYSE_CONCURRENCY=1
+      - SONIC_ENABLED=true
+    # Never more than the machine has, or the container refuses to start.
+    cpus: 1
+    # A long file is decoded whole in memory; this keeps one from crowding the rest.
+    mem_limit: 2g
+    # NOT the image default of 65534:65534. /mnt/library/music is owned by
+    # ${PUID} on the pool, and "nobody" cannot read it -- octo-sonic would then
+    # analyse nothing and say so only in its log.
+    user: "${PUID}:${PGID}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - /mnt/library/music:/music:ro
+    networks:
+      caddy_net:
+        # Octo dials it as `octo-sonic`; the container name already is that, so
+        # this alias is belt and braces.
+        aliases:
+          - octo-sonic
+
+  # ---- gluetun-proton: a SECOND tunnel, so Soulseek can be connectable ----
+  # One gluetun container is one tunnel and one namespace. It cannot hold two
+  # provider configs, so the music stack now runs its own alongside /media's.
+  # That is the whole reason this block exists:
+  #
+  #   /media's gluetun   -> PrivadoVPN -> transmission (torrents, no port fwd)
+  #   gluetun-proton     -> ProtonVPN  -> octo-slskd  (Soulseek, port fwd ON)
+  #
+  # Privado has no port forwarding and never will, so slskd could not be
+  # connectable while it rode that tunnel. Proton forwards one random port per
+  # session, and gluetun's native integration asks for it and opens it in its
+  # own firewall, so nothing has to be published or whitelisted by hand.
+  #
+  # NOTHING here needs a website UI. The only things to fill in are the env vars:
+  #   PROTON_WIREGUARD_PRIVATE_KEY   Proton account -> VPN -> WireGuard config
+  #   PROTON_COUNTRY                 defaults to Netherlands
+  #   GLUETUN_PROTON_CONTROL_API_KEY the key slskd uses to read the port back
+  #
+  # ONE manual step in the Proton account, and it is easy to miss: when you
+  # generate that WireGuard config, turn ON `NAT-PMP (Port Forwarding)` under
+  # "Select VPN options". A config generated without it connects fine and
+  # forwards nothing -- slskd then waits forever for a port and never joins.
+  gluetun-proton:
+    image: qmcgaw/gluetun:latest
+    container_name: gluetun-proton
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - VPN_SERVICE_PROVIDER=protonvpn
+      - VPN_TYPE=wireguard
+      # From a WireGuard config generated with NAT-PMP enabled (see above).
+      - WIREGUARD_PRIVATE_KEY=${PROTON_WIREGUARD_PRIVATE_KEY}
+      # Proton's P2P servers are the only ones that forward a port.
+      # PORT_FORWARD_ONLY pins gluetun to those, so it cannot land on a server
+      # that connects fine and leaves the port closed.
+      - SERVER_COUNTRIES=${PROTON_COUNTRY:-Netherlands}
+      - PORT_FORWARD_ONLY=on
+      - VPN_PORT_FORWARDING=on
+      - TZ=${TZ}
+      # gluetun's control server on 8000 is how slskd reads the forwarded port
+      # back (slskd polls GET /v1/portforward). Since v3.39.1 it refuses
+      # unauthenticated requests, so a role is required even though the only
+      # client is slskd, inside this same namespace. Quoted because the value is
+      # JSON and YAML would otherwise read the braces as a mapping.
+      - 'HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${GLUETUN_PROTON_CONTROL_API_KEY}"}'
+    ports:
+      # For looking at slskd from the host only. Octo and Caddy both reach it
+      # as http://slskd:5030 over caddy_net, using the alias below -- neither
+      # of them needs this publish. Delete it if nothing on the LAN dials 5030.
+      - 5030:5030
+    restart: unless-stopped
+    networks:
+      caddy_net:
+        # This alias MOVED here from /media's gluetun. It is what keeps the
+        # Caddyfile's existing `reverse_proxy slskd:5030` resolving and what
+        # Octo's `Soulseek__BaseUrl=http://slskd:5030` dials. A namespace has
+        # one DNS name, so it has to live on whichever container owns it.
+        aliases:
+          - slskd
+
+  # Octo's own slskd. Two slskd containers cannot be logged in to the same
+  # Soulseek account at once, and Octo drives slskd through its API rather than
+  # through a download folder it shares with anything else.
+  #
+  # It now rides `gluetun-proton` above rather than /media's gluetun. They are
+  # in the same file, so `service:` is correct here -- the cross-project
+  # `container:gluetun` form was only needed while the tunnel lived in /media.
+  # That also buys the depends_on below, which the old arrangement could not
+  # have.
+  #
+  # Still no `ports:` and no `networks:`: both belong to the namespace owner,
+  # and Compose refuses to combine network_mode with networks.
+  #
+  # What makes this the whole point of the change: SLSKD_VPN and
+  # SLSKD_VPN_PORT_FORWARDING make slskd poll gluetun's control server, take the
+  # forwarded port Proton hands out, and use it as its Soulseek listen port. It
+  # re-does that on every reconnect, so a new random port is not a problem. With
+  # the port open, searches reach peers that ignore firewalled clients and
+  # uploads can be requested at all.
+  octo-slskd:
+    image: slskd/slskd:latest
+    container_name: octo-slskd
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      # Lets Octo (signed in as slskd's administrator) change slskd.yml through
+      # slskd's API. The dashboard's "Share my library" switch needs this.
+      - SLSKD_REMOTE_CONFIGURATION=true
+      # Finished files land in the same /music Octo watches, so the move into
+      # the library is instant and Octo always sees its own file. Incomplete
+      # transfers stay in /app/incomplete inside the state dir, which is not
+      # under /music, so partial files never enter the scan.
+      # NOTE: an explicit directories.downloads in slskd.yml outranks this
+      # (slskd precedence: env < yaml). Do not write one there.
+      - SLSKD_DOWNLOADS_DIR=/music
+      # The Soulseek network account -- NOT slskd's own login.
+      - SLSKD_SLSK_USERNAME=${SLSKD_SOULSEEK_USERNAME:-}
+      - SLSKD_SLSK_PASSWORD=${SLSKD_SOULSEEK_PASSWORD:-}
+      # slskd's own web UI / API login. Octo authenticates against
+      # /api/v0/session with these. Set SLSKD_PASSWORD in Dockhand.
+      - SLSKD_USERNAME=${SLSKD_USERNAME:-slskd}
+      - SLSKD_PASSWORD=${SLSKD_PASSWORD:-slskd}
+      # Whether slskd shares at all is deliberately NOT set here: Octo's
+      # ShareLibrary switch owns the share list and writes it through the API.
+      # Setting SLSKD_SHARED_DIR here would share a folder whatever the switch says.
+      # Hide Octo's own working files from anything other people can browse.
+      # Semicolons separate list entries. A bare `$` would be read by
+      # Compose as a variable, so these patterns anchor on the name only.
+      - 'SLSKD_SHARE_FILTER=\.octo-;\.octo-tmp;\.part;\.tmp'
+      # Re-read the shared folders daily so new songs are shared too.
+      - SLSKD_SHARE_CACHE_RETENTION=1440
+      # Polite limits: 4 uploads at once, 2048 KiB/s in total, so sharing never
+      # crowds out streaming from this server.
+      - SLSKD_UPLOAD_SLOTS=4
+      - SLSKD_UPLOAD_SPEED_LIMIT=2048
+      # --- VPN integration: the reason this container has a tunnel of its own ---
+      # slskd polls gluetun-proton's control server, and only joins Soulseek
+      # while that tunnel reports connected. gluetun's firewall already drops
+      # anything not on tun0, so this is not the kill switch -- it is how the
+      # forwarded port gets here.
+      - SLSKD_VPN=true
+      # "The VPN hands me a port after connecting." This is what makes slskd set
+      # its Soulseek listen port from the forwarded port instead of from
+      # slskd.yml, and re-set it every time Proton hands out a new one.
+      - SLSKD_VPN_PORT_FORWARDING=true
+      # localhost, not gluetun-proton: this container shares that namespace, so
+      # inside here gluetun's control server IS localhost:8000.
+      - SLSKD_VPN_GLUETUN_URL=http://localhost:8000
+      # Must match HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE on gluetun-proton.
+      - SLSKD_VPN_GLUETUN_API_KEY=${GLUETUN_PROTON_CONTROL_API_KEY}
+    volumes:
+      # slskd's own config, database and incomplete transfers. Separate from the
+      # old /home/abed_23/apps/music/slskd, which stays for rollback.
+      - /home/abed_23/apps/music/octo/slskd:/app
+      - /mnt/library/music:/music
+      # The same library again, read-only, for sharing back.
+      - /mnt/library/music:/share:ro
+    # service:, not container: -- gluetun-proton is in THIS file. It also means
+    # Docker starts the tunnel first, and recreating the tunnel recreates this
+    # with it, which the old cross-stack arrangement could not do.
+    network_mode: "service:gluetun-proton"
+    depends_on:
+      - gluetun-proton
+
+
+  # soulsync: OFF. Superseded by octo above -- Octo does the searching,
+  # streaming and grabbing that SoulSync was doing, with a dashboard and a real
+  # download queue. Left here commented rather than deleted so the answer to
+  # "what did that block look like" is still in the file.
+  #
+  # The staging volume /mnt/library/songs and the two /mnt/streaming completion
+  # paths are no longer used by anything. Nothing is deleted from them by this
+  # change; clean them up by hand once you are happy with Octo.
+  #
+  # soulsync:
+  #   image: ghcr.io/nezreka/soulsync:latest
+  #   container_name: soulsync
+  #   environment:
+  #     - PUID=${PUID}
+  #     - PGID=${PGID}
+  #     - TZ=${TZ}
+  #   volumes:
+  #     - /home/abed_23/apps/music/soulsync/config:/app/config
+  #     - /home/abed_23/apps/music/soulsync/logs:/app/logs
+  #     - /home/abed_23/apps/music/soulsync/data:/app/data
+  #     - /mnt/library/downloads/soulseek:/app/downloads
+  #     - /mnt/streaming/sabnzbd/complete/soulsync:/app/sabnzbd
+  #     - /mnt/streaming/transmission/complete/soulsync:/app/transmission
+  #     - /mnt/library/music:/music
+  #     - /mnt/library/songs:/app/Staging
+  #   ports:
+  #     - 8008:8008
+  #   restart: unless-stopped
+  #   stop_grace_period: 30s
+  #   networks:
+  #     - caddy_net
+
+  # slskd: OFF. The standalone Soulseek client, replaced by octo-slskd above,
+  # which is the same image in the same gluetun namespace -- only now Octo drives
+  # it. Keeping both would put two clients on one Soulseek account, which the
+  # network punishes. Keep this block for rollback: comment octo-slskd and octo,
+  # uncomment this, and the old behaviour is back.
+  #
+  # slskd:
+  #   image: slskd/slskd:latest
+  #   container_name: slskd
+  #   environment:
+  #     - PUID=${PUID}
+  #     - PGID=${PGID}
+  #     - TZ=${TZ}
+  #   volumes:
+  #     - /home/abed_23/apps/music/slskd:/app
+  #     - /mnt/library/downloads/soulseek:/downloads
+  #     - /mnt/library/music:/uploads
+  #   network_mode: "container:gluetun"
+  #   restart: unless-stopped
+  #   stop_grace_period: 30s
 
 networks:
   caddy_net:
     external: true
+
+volumes:
+  # Named volumes so ownership is correct and `docker compose down` cannot touch
+  # a host path. Docker manages these on the host under /var/lib/docker/volumes.
+  ytdlp-cache:
+  ytshim-cache:
+  ytdlp-bin:

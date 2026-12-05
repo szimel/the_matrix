@@ -18,20 +18,21 @@ services:
       - 9091:9091
       - 51413:51413
       - 51413:51413/udp
-      # slskd's web UI. slskd lives in /music but rides this namespace, so its
-      # port has to be published here. The Soulseek listen port is deliberately
-      # NOT published: nothing forwards it, and inbound tunnel traffic would
-      # land inside the namespace directly with no Docker mapping at all.
-      - 5030:5030
+      # 5030 is GONE from here on purpose. slskd used to ride this namespace, so
+      # its web UI had to be published here. It now rides `gluetun-proton` in
+      # /music instead -- see the block below and README gotcha 9.
+      #
+      # Why: Privado forwards no ports, so slskd could never be connectable on
+      # Soulseek while it lived here. One namespace = one tunnel, and this
+      # tunnel's provider has no port forwarding to give. The music stack now
+      # carries a second gluetun on a provider that does.
     restart: unless-stopped
     networks:
-      caddy_net:
-        # /music's slskd has no network interface of its own, so it has no DNS
-        # name on caddy_net. This alias is what keeps the Caddyfile's existing
-        # `reverse_proxy slskd:5030` resolving — same trick as
-        # `productivity-feed` in /productivity.
-        aliases:
-          - slskd
+      # Still on caddy_net so transmission's UI keeps its alias-free DNS name,
+      # but the `slskd` alias has moved to /music's `gluetun-proton`. Leaving it
+      # here would make Caddy resolve 5030 to a namespace with nothing listening
+      # on it -- a 502 rather than an error.
+      - caddy_net
 
   transmission:
     image: lscr.io/linuxserver/transmission:latest

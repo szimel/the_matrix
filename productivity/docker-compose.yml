@@ -84,6 +84,214 @@ services:
     restart: unless-stopped
     stop_grace_period: 30s
 
+  # ---------------------------------------------------------------------------
+  # Vikunja — task buckets (projects -> tasks -> subtasks).
+  # MCP is BUILT IN from Vikunja 2.7.0+. No sidecar container needed. The
+  # endpoint is Streamable HTTP at /api/v2/mcp, which is the only transport
+  # Open WebUI speaks. Create the token in Settings -> MCP, not Settings -> API
+  # Tokens: the MCP page picks the permissions for you and can be read-only.
+  #
+  # Vikunja runs as UID 1000 inside the image and will NOT chown its own files
+  # dir. Before the first `up`, on the host:
+  #   mkdir -p /home/abed_23/apps/productivity/vikunja/{files,db}
+  #   chown -R 1000:1000 /home/abed_23/apps/productivity/vikunja/files
+  #   chown -R 1000:1000 /home/abed_23/apps/productivity/vikunja/db
+  # ---------------------------------------------------------------------------
+  vikunja:
+    image: vikunja/vikunja:2.8
+    container_name: vikunja
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      vikunja-db:
+        condition: service_healthy
+    environment:
+      # CORS is on by default, so this MUST be the browser-facing URL, not the
+      # container name. Set it in Dockhand's Environment tab.
+      VIKUNJA_SERVICE_PUBLICURL: ${VIKUNJA_BASE_URL}
+      # openssl rand -hex 32
+      VIKUNJA_SERVICE_SECRET: ${VIKUNJA_SECRET}
+      VIKUNJA_SERVICE_TIMEZONE: ${TZ}
+      # Flip to "false" once your own account exists. Leaving it "true" on an
+      # internet-reachable instance means anyone can register.
+      VIKUNJA_SERVICE_ENABLEREGISTRATION: "true"
+      VIKUNJA_DATABASE_TYPE: postgres
+      VIKUNJA_DATABASE_HOST: vikunja-db
+      VIKUNJA_DATABASE_DATABASE: vikunja
+      VIKUNJA_DATABASE_USER: vikunja
+      VIKUNJA_DATABASE_PASSWORD: ${VIKUNJA_DB_PASSWORD}
+    volumes:
+      - /home/abed_23/apps/productivity/vikunja/files:/app/vikunja/files
+      - /home/abed_23/apps/productivity/vikunja/db:/db
+    ports:
+      - 3456:3456
+    healthcheck:
+      test: ["CMD", "/app/vikunja/vikunja", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    networks:
+      - caddy_net
+
+  vikunja-db:
+    image: postgres:18-alpine
+    container_name: vikunja-db
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      - POSTGRES_USER=vikunja
+      - POSTGRES_PASSWORD=${VIKUNJA_DB_PASSWORD}
+      - POSTGRES_DB=vikunja
+      - TZ=${TZ}
+    volumes:
+      # Postgres 18 moved PGDATA to /var/lib/postgresql/18/docker and its
+      # VOLUME to /var/lib/postgresql. Mounting the old .../data path makes
+      # Docker silently create an anonymous volume and your data vanishes on
+      # recreate. Mount the parent, not .../data.
+      - /home/abed_23/apps/productivity/vikunja/db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U $$POSTGRES_USER"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+      start_interval: 5s
+    # No `ports:` on purpose -- reachable by containers on caddy_net, not the
+    # LAN. Same pattern as `tracearr-db` and `romm-db`.
+    networks:
+      - caddy_net
+
+  # ---------------------------------------------------------------------------
+  # Outline — the archive. One doc per project, append-only "## Log" section.
+  # MCP is BUILT IN: endpoint /mcp, Streamable HTTP. It is OFF until an admin
+  # flips it on in Settings -> AI. Auth is OAuth by default; header auth uses a
+  # key from Settings -> API Keys as `Authorization: Bearer <key>`.
+  # If the built-in /mcp refuses the API key, do not debug it for an hour --
+  # switch to the community container instead (it speaks streamable-http):
+  #   outline-mcp:
+  #     image: ghcr.io/vortiago/mcp-outline:latest
+  #     container_name: outline-mcp
+  #     restart: unless-stopped
+  #     environment:
+  #       OUTLINE_API_KEY: ${OUTLINE_API_KEY}
+  #       OUTLINE_API_URL: http://outline:3000
+  #       OUTLINE_DISABLE_AI_TOOLS: "true"   # no AI provider here
+  #       MCP_TRANSPORT: streamable-http
+  #       MCP_HOST: 0.0.0.0
+  #       MCP_PORT: "8080"
+  #     networks:
+  #       - caddy_net
+  #
+  # Outline has NO local username/password login. You need EITHER SMTP
+  # (email magic link) OR an OIDC provider. Pick one before deploying:
+  #   - SMTP path:  set the SMTP_* vars below, then seed the admin user with
+  #                 docker exec -it outline node build/server/scripts/seed.js you@example.com
+  #                 and read the login link out of `docker logs outline`.
+  #   - OIDC path:  set the OIDC_* vars below.
+  #
+  # File storage is local (no MinIO). The data dir must be writable by UID 1001:
+  #   mkdir -p /home/abed_23/apps/productivity/outline/data
+  #   chown -R 1001:1001 /home/abed_23/apps/productivity/outline/data
+  # ---------------------------------------------------------------------------
+  outline:
+    # Pinned: Outline publishes only `latest` + nightlies, so pinning the minor
+    # is the only way to stop a silent upgrade. Bump deliberately.
+    image: outlinewiki/outline:1.13
+    container_name: outline
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      outline-db:
+        condition: service_healthy
+      outline-redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      # The fully public URL. Magic-link emails and attachment links are built
+      # from this, so a wrong value here breaks login, not just cosmetics.
+      URL: ${OUTLINE_BASE_URL}
+      PORT: "3000"
+      # openssl rand -hex 32
+      SECRET_KEY: ${OUTLINE_SECRET_KEY}
+      # openssl rand -hex 32 -- must be DIFFERENT from SECRET_KEY
+      UTILS_SECRET: ${OUTLINE_UTILS_SECRET}
+      DATABASE_URL: postgres://outline:${OUTLINE_DB_PASSWORD}@outline-db:5432/outline
+      PGSSLMODE: disable
+      REDIS_URL: redis://outline-redis:6379
+      FILE_STORAGE: local
+      FILE_STORAGE_LOCAL_ROOT_DIR: /var/lib/outline/data
+      FILE_STORAGE_UPLOAD_MAX_SIZE: "26214400"
+      # Caddy terminates TLS, so Outline must not try to force its own HTTPS
+      # redirect -- that yields an infinite loop behind the proxy.
+      FORCE_HTTPS: "false"
+      ENABLE_UPDATES: "false"
+      DEFAULT_LANGUAGE: en_US
+      # --- email magic link (required unless you use OIDC) ---
+      SMTP_HOST: ${OUTLINE_SMTP_HOST}
+      SMTP_PORT: ${OUTLINE_SMTP_PORT}
+      SMTP_USERNAME: ${OUTLINE_SMTP_USERNAME}
+      SMTP_PASSWORD: ${OUTLINE_SMTP_PASSWORD}
+      SMTP_FROM_EMAIL: ${OUTLINE_SMTP_FROM}
+      SMTP_REPLY_EMAIL: ${OUTLINE_SMTP_FROM}
+      SMTP_SECURE: "false"
+      # --- generic OIDC (leave blank if using SMTP) ---
+      OIDC_CLIENT_ID: ${OUTLINE_OIDC_CLIENT_ID}
+      OIDC_CLIENT_SECRET: ${OUTLINE_OIDC_CLIENT_SECRET}
+      OIDC_AUTH_URI: ${OUTLINE_OIDC_AUTH_URI}
+      OIDC_TOKEN_URI: ${OUTLINE_OIDC_TOKEN_URI}
+      OIDC_USERINFO_URI: ${OUTLINE_OIDC_USERINFO_URI}
+      OIDC_DISPLAY_NAME: ${OUTLINE_OIDC_DISPLAY_NAME}
+      OIDC_SCOPES: openid profile email
+    volumes:
+      - /home/abed_23/apps/productivity/outline/data:/var/lib/outline/data
+    # 3000 is taken on the host by Dockhand, so publish 3005 instead. Caddy
+    # should dial outline:3000 over caddy_net, same as every other stack.
+    ports:
+      - 3005:3000
+    networks:
+      - caddy_net
+
+  outline-db:
+    image: postgres:18-alpine
+    container_name: outline-db
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      - POSTGRES_USER=outline
+      - POSTGRES_PASSWORD=${OUTLINE_DB_PASSWORD}
+      - POSTGRES_DB=outline
+      - TZ=${TZ}
+    volumes:
+      # Same Postgres 18 PGDATA trap as vikunja-db above -- mount the parent.
+      - /home/abed_23/apps/productivity/outline/db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U $$POSTGRES_USER"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+      start_interval: 5s
+    networks:
+      - caddy_net
+
+  outline-redis:
+    image: redis:8-alpine
+    container_name: outline-redis
+    restart: unless-stopped
+    stop_grace_period: 30s
+    command: redis-server --appendonly yes
+    volumes:
+      - /home/abed_23/apps/productivity/outline/redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    # No `ports:` -- Redis must never be reachable from the LAN.
+    networks:
+      - caddy_net
+
 networks:
   caddy_net:
     external: true
