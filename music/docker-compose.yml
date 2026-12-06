@@ -55,7 +55,7 @@ services:
   # songs you do not own (streamed from YouTube) and writes the ones you keep
   # into /mnt/library/music, then asks navidrome to rescan.
   octo:
-    image: ghcr.io/winters27/octo:${OCTO_IMAGE_TAG:-2026.12.02}
+    image: ghcr.io/winters27/octo:latest
     container_name: octo
     restart: unless-stopped
     stop_grace_period: 30s
@@ -161,7 +161,7 @@ services:
   # outside songs through it. Its own container keeps yt-dlp's extractor
   # breakage away from Octo, and it updates itself when YouTube changes.
   octo-yt-dlp-shim:
-    image: ghcr.io/winters27/octo-yt-dlp-shim:${OCTO_IMAGE_TAG:-2026.12.02}
+    image: ghcr.io/winters27/octo-yt-dlp-shim:latest
     container_name: octo-yt-dlp-shim
     restart: unless-stopped
     logging:
@@ -195,7 +195,7 @@ services:
   # Reads each song once: its transition profile (for track blending in the Octo
   # apps) and how it sounds (for "sounds alike" radio). Read-only on the music.
   octo-sonic:
-    image: ghcr.io/winters27/octo-sonic:${OCTO_IMAGE_TAG:-2026.12.02}
+    image: ghcr.io/winters27/octo-sonic:latest
     container_name: octo-sonic
     restart: unless-stopped
     init: true
