@@ -256,9 +256,9 @@ Notes on that list:
 
 ### 4. Tdarr pipeline
 
-Tdarr configs live in `/home/abed_23/apps/tdarr/tdarr/configs` (the stack folder repeats itself once) and are **not tracked here**. Current plugin-stack intent: strip PGS/VobSub subtitles, convert all audio to AAC, encode video with the Boosh QSV plugin to 10-bit H.265, target-bitrate modifier `0.5`, skipping sources under 5000 kbps. `/mnt/streaming/tdarr` must stay on the same drive as `/mnt/streaming/media` or transcodes fall back to slow cross-device copies. It sits *beside* `media` rather than inside it, so neither Jellyfin's library scan nor Tdarr's own walk ever stumbles into a folder full of half-written files.
+Tdarr configs live in `/home/abed_23/apps/tdarr/tdarr/configs` (the stack folder repeats itself once) and are **not tracked here**. Both libraries run one Flow, `Universal MKV (GPU Transcode + CPU Cleanup)`, which replaced the old Boosh/QSV plugin stack. Output is always MKV: data and attachment streams and cover art are stripped, text subtitles become SRT while image subtitles (PGS, VobSub) are dropped, and audio is cut to one track per language — `eng`, plus `jpn` when present, otherwise the default non-English — as EAC3 5.1 448k or AAC 2.0 192k. SDR AV1 and SDR HEVC are copied untouched, HEVC only re-encodes above 30 Mbps at 4K, and anything HDR is always converted to SDR with `tonemap_cuda` (BT.2390) into 10-bit `hevc_nvenc` CQ 20, capped at 110% of the source bitrate so an efficient HDR WEB-DL cannot grow. `/mnt/streaming/tdarr` must stay on the same drive as `/mnt/streaming/media` or transcodes fall back to slow cross-device copies. It sits *beside* `media` rather than inside it, so neither Jellyfin's library scan nor Tdarr's own walk ever stumbles into a folder full of half-written files.
 
-⚠️ The plugin stack above is written for QSV, but `tdarr-node` runs on **NVIDIA**. The Boosh QSV plugin does not work on NVENC — that encode step has to be replaced with `hevc_nvenc`, not tweaked. See gotcha 11.
+⚠️ The Flow routes work with the `tagsWorkerType` plugin, so the node must run **both** Transcode GPU 1 and Transcode CPU 1. Health Check CPU is not a substitute — health check workers never execute flows. The GPU takes the HDR and size-reduction jobs; the CPU takes copy-video remux plus audio and subtitle cleanup. Keep `Allow GPU workers to do CPU tasks` **off**, and leave Node Options → Hardware Encoding Type at `-`: the flow requires the tag `GPU`, and setting that field to `nvenc` silently requeues every GPU job until the plugin is changed to `GPU:nvenc`.
 
 ### 5. Open WebUI is not a LinuxServer image
 
@@ -349,10 +349,11 @@ Getting the GPUs into the containers is the easy half; the application settings 
 * Check H.264, HEVC, HEVC 10-bit, MPEG2, VC1, VP9 and AV1 **decode**. `vainfo` lists no VP8 and no AV1 encode on this iGPU, so leave those two alone.
 * Do not tick AV1 encoding — the UHD 750 cannot encode it.
 
-**Tdarr** is the bigger job, because the node is NVIDIA while the flow is written for QSV:
+**Tdarr** settings that matter:
 
 * Node → Options → Transcode GPU: pick the NVIDIA device, or leave it on "Auto".
-* Rewrite the flow's video encode step for `hevc_nvenc` (or `h264_nvenc`). If the flow uses the Boosh QSV plugin, that step has to be replaced, not tweaked.
+* Transcode GPU 1 and Transcode CPU 1 both on, Hardware Encoding Type left at `-`. The routing rationale is in section 4.
+* Schedule transcoding from Libraries → Schedule (the 7 day, 24 hour grid) with Process Library ON, never from an automation. An automation hands the flow a dummy `<library>/.tdarr/automation-*.txt` file, so every `ffmpegCommandStart` node fails with `Error parsing FFprobe streams`. Folder-watch polling walks the whole library every 30 s and is disk intensive, so both libraries use hourly Scan (Find new) with a 30 minute post-scan hold instead.
 * Keep the temp folder on the same drive as media — `/mnt/streaming/tdarr:/temp` — or every transcode becomes a slow cross-device copy.
 * The node is named `thinkpad-node`. Leave it: renaming it makes the node arrive as a stranger with default settings.
 
