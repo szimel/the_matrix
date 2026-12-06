@@ -61,28 +61,28 @@ services:
     networks:
       - caddy_net
       
-  sharry:
-    image: eikek0/sharry:latest
-    container_name: sharry
-    command: /opt/sharry.conf
-    environment:
-      - SHARRY_BASE_URL=${SHARRY_BASE_URL}
-      - SHARRY_BIND_ADDRESS=0.0.0.0
-      - SHARRY_BACKEND_SIGNUP_MODE=closed
-    ports:
-      - 8090:9090
-    volumes:
-      - /home/abed_23/apps/productivity/sharry/sharry.conf:/opt/sharry.conf:ro
-      - /home/abed_23/apps/productivity/sharry/data:/data
-      # MIGRATION: was /mnt/media/inbox. /mnt/media no longer exists, so this
-      # would otherwise start as an empty auto-created folder. I parked it on
-      # the streaming drive to keep Sharry working -- move it if you'd rather
-      # this lived somewhere else.
-      - /mnt/streaming/inbox:/inbox
-    networks:
-      - caddy_net
-    restart: unless-stopped
-    stop_grace_period: 30s
+  # sharry:
+  #   image: eikek0/sharry:latest
+  #   container_name: sharry
+  #   command: /opt/sharry.conf
+  #   environment:
+  #     - SHARRY_BASE_URL=${SHARRY_BASE_URL}
+  #     - SHARRY_BIND_ADDRESS=0.0.0.0
+  #     - SHARRY_BACKEND_SIGNUP_MODE=closed
+  #   ports:
+  #     - 8090:9090
+  #   volumes:
+  #     - /home/abed_23/apps/productivity/sharry/sharry.conf:/opt/sharry.conf:ro
+  #     - /home/abed_23/apps/productivity/sharry/data:/data
+  #     # MIGRATION: was /mnt/media/inbox. /mnt/media no longer exists, so this
+  #     # would otherwise start as an empty auto-created folder. I parked it on
+  #     # the streaming drive to keep Sharry working -- move it if you'd rather
+  #     # this lived somewhere else.
+  #     - /mnt/streaming/inbox:/inbox
+  #   networks:
+  #     - caddy_net
+  #   restart: unless-stopped
+  #   stop_grace_period: 30s
 
   # ---------------------------------------------------------------------------
   # Vikunja — task buckets (projects -> tasks -> subtasks).
