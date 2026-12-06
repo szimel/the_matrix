@@ -45,21 +45,21 @@ services:
     networks:
       - caddy_net
 
-  freshrss:
-    image: lscr.io/linuxserver/freshrss:latest
-    container_name: freshrss
-    environment:
-      - PUID=${PUID}
-      - PGID=${PGID}
-      - TZ=${TZ}
-    volumes:
-      - /home/abed_23/apps/productivity/freshrss/config:/config
-    ports:
-      - 8087:80
-    restart: unless-stopped
-    stop_grace_period: 30s
-    networks:
-      - caddy_net
+  # freshrss:
+  #   image: lscr.io/linuxserver/freshrss:latest
+  #   container_name: freshrss
+  #   environment:
+  #     - PUID=${PUID}
+  #     - PGID=${PGID}
+  #     - TZ=${TZ}
+  #   volumes:
+  #     - /home/abed_23/apps/productivity/freshrss/config:/config
+  #   ports:
+  #     - 8087:80
+  #   restart: unless-stopped
+  #   stop_grace_period: 30s
+  #   networks:
+  #     - caddy_net
       
   # sharry:
   #   image: eikek0/sharry:latest
@@ -112,9 +112,6 @@ services:
       # openssl rand -hex 32
       VIKUNJA_SERVICE_SECRET: ${VIKUNJA_SECRET}
       VIKUNJA_SERVICE_TIMEZONE: ${TZ}
-      # Flip to "false" once your own account exists. Leaving it "true" on an
-      # internet-reachable instance means anyone can register.
-      VIKUNJA_SERVICE_ENABLEREGISTRATION: "true"
       VIKUNJA_DATABASE_TYPE: postgres
       VIKUNJA_DATABASE_HOST: vikunja-db
       VIKUNJA_DATABASE_DATABASE: vikunja
