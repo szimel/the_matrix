@@ -20,7 +20,7 @@ All folders reside on the host at `/home/abed_23/apps/`.
 * **`/streaming`** - Jellyfin and Seerr. Kept separate from `/media` so Arr-stack maintenance never takes the user-facing frontends down.
 * **`/music`** - Navidrome, and **Octo** (a Subsonic proxy that adds search, instant streaming and one-click downloads) with its three sidecars: `octo-yt-dlp-shim` (YouTube streaming), `octo-slskd` (Soulseek, riding the `/music` stack's own `gluetun-proton` tunnel so it has a forwarded port) and `octo-sonic` (audio analysis). SoulSync is **off** — Octo replaces it.
 * **`/misc`** - RomM (retro game library, with its own MariaDB) and Shelfarr (book acquisition).
-* **`/productivity`** - Vaultwarden, Actual Budget, Omni Tools, BentoPDF, FreshRSS, Sharry (file sharing), plus **Vikunja** (task buckets) and **Outline** (the project archive). Both ship their own MCP server, so Open WebUI talks to them directly — no sidecar, no `mcpo`.
+* **`/productivity`** - Vaultwarden, Actual Budget, Omni Tools, BentoPDF, FreshRSS, and Sharry (file sharing).
 * **`/calendar`** - Radicale (CalDAV/CardDAV + VTODO) and `calendar-dav-mcp`, the MCP server that lets Open WebUI read/write the calendars. Kept out of `/productivity` because it holds live personal and family data plus its own password file.
 * **`/tdarr`** - Tdarr server + `tdarr-node` (NVENC GPU-accelerated transcoding).
 * **`/tracearr`** - Tracearr (Jellyfin watch analytics) with its own TimescaleDB and Redis.
@@ -101,11 +101,6 @@ Branches mount **before** the pool via `x-systemd.requires-mounts-for=`, and eve
 | productivity | bentopdf | `bentopdf/bentopdf` | 8086 → 8080 | |
 | productivity | freshrss | `lscr.io/linuxserver/freshrss` | 8087 → 80 | |
 | productivity | sharry | `eikek0/sharry` | 8090 → 9090 | file sharing; `/opt/sharry.conf` and `/data` under `/apps`; `/mnt/streaming/inbox` at `/inbox`; signup mode closed |
-| productivity | vikunja | `vikunja/vikunja:2.8` | 3456 | task buckets; **built-in MCP** at `/api/v2/mcp` (Streamable HTTP); runs as UID 1000, will not chown its own `files` dir |
-| productivity | vikunja-db | `postgres:18-alpine` | — | healthchecked, gates Vikunja; no host port |
-| productivity | outline | `outlinewiki/outline:1.13` | 3005 → 3000 | the archive wiki; **built-in MCP** at `/mcp` (Streamable HTTP), off until enabled in Settings → AI; **no local password login** — SMTP magic link or OIDC only; local file storage, no MinIO |
-| productivity | outline-db | `postgres:18-alpine` | — | healthchecked, gates Outline; no host port |
-| productivity | outline-redis | `redis:8-alpine` | — | `--appendonly yes`; no host port |
 | calendar | radicale | `ghcr.io/kozea/radicale` | 5232 | config + data on absolute host paths; healthcheck curls `http://localhost:5232/` |
 | calendar | calendar-dav-mcp | `ghcr.io/philflowio/dav-mcp:4.1.1` | — | no published port; `PORT=8811` on `caddy_net` only; `depends_on: radicale (service_healthy)` |
 | monitoring | beszel | `henrygd/beszel` | — | no host port; Caddy proxies to it on `caddy_net` |
@@ -130,7 +125,7 @@ Branches mount **before** the pool via `x-systemd.requires-mounts-for=`, and eve
 | AI | searxng | `searxng/searxng` | 8082 → 8080 | web search backend; `settings.yml` mounted `:ro` (untracked) |
 | AI | playwright | `mcr.microsoft.com/playwright:v1.60.0-noble` | — | JS-rendering page loader; serves `run-server` on 3000, OWUI dials `ws://playwright:3000`; `mem_limit: 1g` |
 
-Ports here are the **host-side** mappings. Reverse-proxy hostnames are defined in the host-only Caddyfile, not in this repo. For reference, that Caddyfile currently maps: `movies`→jellyfin, `radarr`, `sonarr`, `prowlarr`, `seerr`, `transmission`→gluetun:9091, `logs`→beszel:8090, `music`→navidrome, `slskd`→gluetun-proton:5030 (via a network alias on the `/music` stack's Proton tunnel, so the Caddyfile line itself never changed), `octo`→octo:5274, `budget`→actual-server, `dockhand`, `passwords`→vaultwarden:80, `omni`→omni-tools:80, `pdf`→bentopdf:8080, `rss`→freshrss:80, `tdarr`→tdarr:8265. `open-webui` is deliberately **absent** from that list — it has no public hostname and is reached directly on port 8081. (`sharry` also exposes `SHARRY_BASE_URL` on port 8090.)
+Ports here are the **host-side** mappings. Reverse-proxy hostnames are defined in the host-only Caddyfile, not in this repo. For reference, that Caddyfile currently maps: `movies`→jellyfin, `radarr`, `sonarr`, `prowlarr`, `seerr`, `transmission`→gluetun:9091, `logs`→beszel:8090, `music`→navidrome, `slskd`→gluetun-proton:5030 (via a network alias on the `/music` stack's Proton tunnel, so the Caddyfile line itself never changed), `octo`→octo:8080, `budget`→actual-server, `dockhand`, `passwords`→vaultwarden:80, `omni`→omni-tools:80, `pdf`→bentopdf:8080, `rss`→freshrss:80, `tdarr`→tdarr:8265. `open-webui` is deliberately **absent** from that list — it has no public hostname and is reached directly on port 8081. (`sharry` also exposes `SHARRY_BASE_URL` on port 8090.)
 
 Two more names exist that are **not** in this repo's control but are in active use, so don't be surprised by them: `budget.bigdaddyz.com` (used by `actual-mcp` to reach Actual Budget) and `tts.bigdaddyz.com` (text-to-speech, which wakes the GPU Matrix through `doormouse`). A `/calendar/caddy/calendar.caddyfile` is allowlisted in `.gitignore` but has **not** been committed yet — if you add it, it becomes tracked automatically.
 
@@ -422,25 +417,7 @@ Thirteen Grafana-managed alert rules route to the `Discord` contact point (`disa
 * **Sparse security counters:** Keep `no_data_state: OK` and let Grafana's threshold condition check `> 0` rather than putting `> 0` inside PromQL, or quiet periods leave rules stuck in `NoData`. Use `(?i)` on CrowdSec scenario regexes because some scenario names are uppercase.
 * **Host `ufw` vs `node-exporter`:** Because `node-exporter` uses `network_mode: host` and Prometheus scrapes it via `host.docker.internal:9100`, enabling host `ufw` causes 10-second scrape timeouts unless the Docker bridge subnet is allowed to reach the host.
 
-### 14. Vikunja (tasks) + Outline (archive), and both speak MCP to Open WebUI
-
-Division of labour: **Vikunja holds pending work** (project → task → subtask, with due dates and reminders) and **Outline holds the state** (one doc per project, append-only `## Log` section). A task's Markdown description carries the link to its Outline doc. Vikunja's task descriptions and comments are stored as **HTML**, so anything writing them should use the v2 API's `?format=markdown` — otherwise the agent reads and writes tag soup.
-
-* **Two MCP endpoints, no containers.** `vikunja` serves Streamable HTTP at `/api/v2/mcp` (Vikunja 2.7.0+). `outline` serves Streamable HTTP at `/mcp`. That is the only transport Open WebUI accepts — no `mcpo` proxy needed for either.
-* **Open WebUI wiring.** Admin → Settings → Integrations → External Tool Servers → Add Connection, Type **MCP (Streamable HTTP)**. Inside `caddy_net` use `http://vikunja:3456/api/v2/mcp` and `http://outline:3000/mcp`. Auth is **Bearer**, with the key field filled in — selecting Bearer with an empty key sends `Authorization: Bearer` and every server rejects it.
-* **Vikunja tokens come from Settings → MCP,** not Settings → API Tokens. The MCP page offers read-only / typed read+write / full access presets. Read-only is the trap: the agent can summarize but silently fails to archive.
-* **Outline's MCP is off by default.** An admin toggles it on in Settings → AI. Header auth uses a key from Settings → API Keys as `Authorization: Bearer <key>`. If the built-in endpoint refuses that key, stop debugging and switch to the community container (comment block in `productivity/docker-compose.yml`) which also speaks streamable-http.
-* **Outline has no local password login.** It needs SMTP (email magic link) or an OIDC provider. Without one there is no way in. With SMTP configured, seed the first admin with `docker exec -it outline node build/server/scripts/seed.js you@example.com` and read the login link out of `docker logs outline`.
-* **Outline no longer needs MinIO.** `FILE_STORAGE=local` plus `FILE_STORAGE_LOCAL_ROOT_DIR=/var/lib/outline/data` is enough; the host dir must be writable by **UID 1001**.
-* **`FORCE_HTTPS=false` behind Caddy.** The default `true` fights the proxy and produces a redirect loop.
-* **Postgres 18 moved `PGDATA`.** It is now `/var/lib/postgresql/18/docker` and the image's `VOLUME` is `/var/lib/postgresql`. Bind-mounting the old `/var/lib/postgresql/data` path silently creates an anonymous volume, so the database looks empty after every recreate. Both `vikunja-db` and `outline-db` mount the **parent** directory for that reason.
-* **Vikunja will not chown its own files dir.** It runs as UID 1000 and expects the host directory to already belong to it; otherwise uploads fail with permission errors. Host setup is in the comment block at the top of the Vikunja service.
-* **Ports.** Vikunja publishes 3456. Outline would want 3000, which Dockhand owns, so it publishes **3005**. Caddy should still dial `outline:3000` over `caddy_net` like every other stack.
-* **Registration stays open once.** `VIKUNJA_SERVICE_ENABLEREGISTRATION` is `"true"` so the first account can be created; set it to `"false"` immediately after, or anyone who reaches the hostname can register.
-* **`VIKUNJA_SERVICE_PUBLICURL` must be the browser-facing URL,** not a container name — CORS is on by default and refuses anything else.
-* **Outline attaches to whatever `OUTLINE_BASE_URL` says.** Magic-link emails and attachment URLs are built from it, so a wrong value breaks login rather than just looking wrong.
-
-### 15. Octo sits in front of Navidrome, and every rule below bites at least once
+### 14. Octo sits in front of Navidrome, and every rule below bites at least once
 
 Octo is not another music server. It is a Subsonic-API **proxy** that answers on 5274, enriches what it passes through to Navidrome on 4533, and writes the songs you keep into the same library folder. Four containers, one of them optional-looking but load-bearing.
 
@@ -450,6 +427,8 @@ Octo is not another music server. It is a Subsonic-API **proxy** that answers on
 * **`octo-sonic` runs as `${PUID}:${PGID}`, not the image's default.** The image ships `USER 65534:65534`; `/mnt/library/music` on the pool belongs to `${PUID}`, so as `nobody` it can read nothing and "sounds alike" radio quietly returns nothing. Upstream's own compose sets `SONIC_USER` for this reason.
 * **`Soulseek__CheckListenPort=false` is deliberate.** The port test reports the address Octo's request came from, and Octo is **not** in the VPN while slskd is — so the answer describes the wrong machine. Leaving it on produces a scary "your port is closed" that is not true.
 * **The `caddy_net` aliases are load-bearing.** Octo dials `http://yt-dlp-shim:8080` and `http://octo-sonic:8080`, but the services are named `octo-yt-dlp-shim` and `octo-sonic`. `aliases: [yt-dlp-shim]` on the shim is what makes the first name resolve; drop it and streaming every outside song fails.
+* **Two different slskd credential pairs, and only one of them connects.** `SLSKD_SOULSEEK_USERNAME` / `SLSKD_SOULSEEK_PASSWORD` (which `docker-compose.yml` maps onto `SLSKD_SLSK_USERNAME` / `_PASSWORD`) are the **Soulseek network** account. `SLSKD_USERNAME` / `SLSKD_PASSWORD` are slskd's own web/API login, which Octo signs in with. Setting only the second produces `Not connecting to the Soulseek server; username and/or password invalid` — which means **empty**, not wrong, so a login that works in the slskd UI proves nothing. These are read once at boot: recreate the container, do not restart it.
+* **`listen_port` in `slskd.yml` is a red herring.** The shipped file is 100% comments, including `#   listen_port: 50300`; the live port arrives through a run-time overlay that slskd deliberately never writes to disk. Confirm the real listener with `docker exec octo-slskd grep -i ":<PORT_HEX>" /proc/net/tcp` — state `0A` is LISTEN, and lines with `0200020A` are live peer traffic on the `tun0` address.
 * **`octo-slskd` has no network of its own** — same rule as gotcha 9. Caddy reaches it as `slskd:5030` through `gluetun-proton`'s `caddy_net` alias. It is `network_mode: service:gluetun-proton` inside the same file, so `depends_on` covers boot order and recreating the tunnel recreates slskd with it — the old "stranded on a dead namespace" failure mode is gone with the split.
 * **AcoustID is a clock, not an option.** Download verification fingerprints each file and, from **2027-01-01**, needs a free AcoustID account connected on the dashboard (Soulseek → Verify downloads → Connect AcoustID). Until then Octo's published image carries its own application key and verification works with no setup.
 * **Last.fm API keys need Last.fm Pro since 2026-12-01.** Without a key nothing breaks: search falls back to Deezer and radio is thinner. But do not expect a free Last.fm account to power radio the way it used to.
