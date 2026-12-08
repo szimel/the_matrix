@@ -10,6 +10,7 @@
 #   /mnt/library/music                       /music        (navidrome, octo, octo-slskd, yt-dlp-shim)
 #   /mnt/library/music                       /share        (octo-slskd shares this, read-only)
 #   /mnt/library/music                       /music:ro     (octo-sonic)
+#   /home/abed_23/apps/music/koito           /etc/koito    (koito: sqlite db + listens)
 #   /mnt/library/songs                       /app/Staging  (soulsync -- OFF, see below)
 #   /mnt/library/downloads/soulseek          /downloads    (legacy slskd -- OFF, see below)
 #   /mnt/streaming/transmission/complete/soulsync   /app/transmission  (soulsync -- OFF)
@@ -22,6 +23,9 @@
 #                            -> yt-dlp-shim    instant streaming from YouTube
 #                            -> octo-slskd     Soulseek downloads (via gluetun-proton)
 #                            -> octo-sonic     "sounds alike" + transitions
+#
+# koito sits beside that chain, not in it: navidrome scrobbles each play to
+# koito, which keeps the listening history no music server on this box keeps.
 #
 # gluetun-proton is this stack's OWN tunnel, separate from /media's Privado one.
 # It exists so slskd can be connectable: Privado forwards no port, Proton does.
@@ -40,6 +44,15 @@ services:
       - TZ=${TZ}
       - ND_SCANINTERVAL=1m
       - ND_AUTOUPDATE=true
+      # Scrobbles go to koito, further down this file. The base URL is the
+      # container address on caddy_net, not a hostname: navidrome never leaves
+      # the compose network to reach koito, so nothing public is involved.
+      # The ListenBrainz *token* is deliberately NOT here -- it is a per-user
+      # setting (Settings -> Personal) and it has to be koito's generated API
+      # key, not a listenbrainz.org one. Enabling this without a token sends
+      # nothing; it just makes the switch appear.
+      - ND_LISTENBRAINZ_ENABLED=true
+      - ND_LISTENBRAINZ_BASEURL=http://koito:4110/apis/listenbrainz/1
     volumes:
       - /home/abed_23/apps/music/navidrome/config:/data
       - /mnt/library/music:/music
@@ -386,6 +399,76 @@ services:
     network_mode: "service:gluetun-proton"
     depends_on:
       - gluetun-proton
+
+  # ---- koito: the listening history (ListenBrainz-compatible scrobbler) ----
+  # Navidrome plays music but keeps no history you can query: no "what did I
+  # play in March", no top artists by year, nothing to look back at. Koito is
+  # that history. It answers the ListenBrainz API, so anything that can
+  # scrobble (navidrome via the vars above, Symfonium, Feishin, Amperfy, the
+  # Subsonic apps pointed at Octo's 5274) can send listens here instead of to
+  # listenbrainz.org, and the data stays on this box.
+  #
+  # Why these choices:
+  #   * v0.3.2, not :latest. Upstream calls the project unstable; `latest`
+  #     currently points at the same v0.3.2 but will move on its own. Bump the
+  #     tag here when you want the next one.
+  #   * No published port. Caddy dials http://koito:4110 on caddy_net and
+  #     navidrome dials the same address, so an internal name is enough.
+  #   * SQLite, no database container. Since v0.2.1 SQLite is the only
+  #     supported engine, and KOITO_DATABASE_URL now stops the app from
+  #     starting at all. Do not add one back.
+  #   * The volume is on the OS disk next to navidrome and octo, not on the
+  #     mergerfs pool (gotcha 10): it is a live SQLite database, and mergerfs is
+  #     the last place a database should live.
+  koito:
+    image: gabehf/koito:v0.3.2
+    container_name: koito
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      - TZ=${TZ}
+      # The admin account, created on FIRST boot only -- changing these later
+      # does nothing (the way back in is
+      # `docker exec -it koito ./app reset-password`, which asks for a new one).
+      # SET KOITO_PASSWORD IN DOCKHAND BEFORE THE FIRST `up`: there is no default
+      # here, and koito's own fallback password is `changeme`, published in its
+      # docs. Unset is not an error, it is a known password -- so set it first.
+      - KOITO_DEFAULT_USERNAME=${KOITO_USERNAME:-admin}
+      - KOITO_DEFAULT_PASSWORD=${KOITO_PASSWORD}
+      # Off: the stats pages are readable without logging in, which is what you
+      # want for a LAN-only dashboard. Turn it on the day this gets a public
+      # hostname in the Caddyfile.
+      - KOITO_LOGIN_GATE=${KOITO_LOGIN_GATE:-false}
+      # Serve one timezone to every client regardless of its cookie, so the
+      # "listens per hour" charts agree with the logs.
+      - KOITO_FORCE_TZ=${TZ}
+      # --- cover art from the library (optional) ---
+      # Both halves must be set or neither does anything: koito only uses the
+      # Subsonic source when URL *and* params are present, otherwise it asks
+      # Deezer, Cover Art Archive and MusicBrainz for images. With both, artwork
+      # comes out of the files navidrome already indexed -- bootlegs, local
+      # uploads, anything those databases have never heard of. The URL is the
+      # container's view of navidrome, never a public one.
+      # KOITO_SUBSONIC_PARAMS is navidrome's own Subsonic auth, u=<user>,
+      # t=<md5 token>, s=<salt>, copied from a getCoverArt request in the
+      # browser network tab while signed in to navidrome. It is a credential,
+      # so it lives in Dockhand -- not here.
+      - KOITO_SUBSONIC_URL=${KOITO_SUBSONIC_URL:-http://navidrome:4533}
+      - KOITO_SUBSONIC_PARAMS=${KOITO_SUBSONIC_PARAMS:-}
+      - KOITO_LOGIN_GATE=true
+    volumes:
+      # koito.db (SQLite + WAL), imported listens and the image cache.
+      - /home/abed_23/apps/music/koito:/etc/koito
+    networks:
+      - caddy_net
+    # No healthcheck: nothing waits on koito. Navidrome and the phone apps
+    # scrobble over HTTP and simply retry, so a health gate would only add a
+    # way for the container to be considered down while it is serving fine.
 
 
   # soulsync: OFF. Superseded by octo above -- Octo does the searching,
