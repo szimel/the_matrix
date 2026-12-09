@@ -310,6 +310,11 @@ services:
       # /api/v0/session with these. Set SLSKD_PASSWORD in Dockhand.
       - SLSKD_USERNAME=${SLSKD_USERNAME:-slskd}
       - SLSKD_PASSWORD=${SLSKD_PASSWORD:-slskd}
+      # Primary API key (Administrator role by default, 16-255 chars). Used by
+      # Aurral (Settings > Downloads > slskd) alongside Octo's username/password
+      # login so both clients share this single slskd instance. Set in Dockhand
+      # before recreating octo-slskd (e.g. `openssl rand -hex 24`).
+      - SLSKD_API_KEY=${SLSKD_API_KEY}
       # Whether slskd shares at all is deliberately NOT set here: Octo's
       # ShareLibrary switch owns the share list and writes it through the API.
       # Setting SLSKD_SHARED_DIR here would share a folder whatever the switch says.
@@ -379,6 +384,84 @@ services:
       - /home/abed_23/apps/music/koito:/etc/koito
     networks:
       - caddy_net
+<<<<<<< Updated upstream
+=======
+    # No healthcheck: nothing waits on koito. Navidrome and the phone apps
+    # scrobble over HTTP and simply retry, so a health gate would only add a
+    # way for the container to be considered down while it is serving fine.
+
+  # ---- Aurral: discovery, and a download source. Not a player. ----
+  # It builds recommendations and flows from what you already own, and downloads
+  # the tracks a flow picks. Not a playback path: no music app is ever pointed
+  # at it, its Subsonic server stays inside the container, and Octo on 5274
+  # remains the only music port.
+  #
+  # It writes STRAIGHT INTO /music -- no subfolder. /mnt/library/music is
+  # mounted at /music (the exact same container path as navidrome, octo, and
+  # octo-slskd), with LIBRARY_FOLDER=/music, so a track Aurral downloads lands
+  # in the same Artist/Album/Track shape everything else uses and slskd's
+  # reported download paths (/music/...) match without remote path mappings.
+  #
+  # Aurral's file naming and tagging are configurable, and it should be set to
+  # match what Octo already writes. Two things to line up in the UI:
+  #
+  #   Settings > Library > File naming   (Artist/Album/Track, the Octo shape)
+  #   Settings > Library > Tagging       (only the tags navidrome reads)
+  #
+  # Octo stays the owner of cleaning and health. Aurral's own maintenance
+  # actions assume it is the librarian, which here it is not:
+  #   * DO NOT run Settings > Library > Clean up Library. It renames and retags
+  #     every file it can see -- the whole library, not just its own downloads.
+  #   * Keep Settings > Downloads > Automatic upgrades off. Octo decides when a
+  #     file gets replaced; two upgraders on one album is how you get a track
+  #     swapped out from under a playlist.
+  #   * Settings > Monitoring > Default rules: Back catalogue = Nothing, New
+  #     releases = off. Otherwise monitoring an artist downloads their albums.
+  #
+  # Download sources:
+  #   * slskd: shares octo-slskd at http://slskd:5030 using SLSKD_API_KEY.
+  #     Aurral only cleans up searches, transfers, and files it started itself
+  #     and leaves Octo's alone, so both containers can stay running together.
+  #     (Only running TWO slskd instances on one Soulseek account is forbidden.)
+  #   * yt-dlp: built into the image as fallback (carries yt-dlp, ffmpeg, Node;
+  #     self-updates in /config/yt-dlp). Do not set AURRAL_YTDLP_ASSET to empty.
+  aurral:
+    image: ghcr.io/lklynet/aurral:3
+    container_name: aurral
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      # /music IS /mnt/library/music here, matching navidrome, octo, and
+      # octo-slskd so slskd paths resolve directly without remote path mapping.
+      # Set the same path in Settings > Library > Library folder.
+      - LIBRARY_FOLDER=/music
+      # Keep Browse folders inside the media mount.
+      - FILE_BROWSE_ROOTS=/music
+    volumes:
+      # Database, settings, users, jobs, and yt-dlp staging (/config/_staging).
+      # On the OS disk next to navidrome and octo, NOT the mergerfs pool -- it
+      # is a live SQLite database (gotcha 10).
+      - /home/abed_23/apps/music/aurral/config:/config
+      # THE library, read-write, at /music. Same host dir and container path as
+      # navidrome, octo, and octo-slskd, so Aurral's downloads are library music
+      # the moment they land and slskd's reported paths match directly.
+      - /mnt/library/music:/music
+    ports:
+      # Setup and LAN only. 3009 because 3001 is Grafana's. No music app should
+      # ever dial this -- Octo on 5274 is still the only music port.
+      - 3009:3001
+    networks:
+      - caddy_net
+>>>>>>> Stashed changes
+
 
 networks:
   caddy_net:
