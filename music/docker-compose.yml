@@ -529,6 +529,7 @@ services:
       - NVIDIA_VISIBLE_DEVICES=0
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - USE_GPU_CLUSTERING=true
+       - PER_SONG_MODEL_RELOAD=false
     volumes:
       - audiomuse-temp-worker:/app/temp_audio
       - audiomuse-plugins-worker:/app/plugin/installed
