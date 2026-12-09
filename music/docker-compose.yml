@@ -53,6 +53,15 @@ services:
       # nothing; it just makes the switch appear.
       - ND_LISTENBRAINZ_ENABLED=true
       - ND_LISTENBRAINZ_BASEURL=http://koito:4110/apis/listenbrainz/1
+      # AudioMuse-AI plugin support. Drop audiomuseai.ndp into
+      # /home/abed_23/apps/music/navidrome/config/plugins and enable it under
+      # Navidrome Settings -> Plugins. Putting audiomuseai first in ND_AGENTS
+      # routes Navidrome's Instant Mix and getArtistInfo (similar artists) to
+      # AudioMuse-AI; note that Octo still intercepts getSimilarSongs2 for
+      # Arpeggi's Song/Artist Radio so outside-library discovery keeps working.
+      - ND_PLUGINS_ENABLED=true
+      - ND_PLUGINS_AUTORELOAD=true
+      - ND_AGENTS=audiomuseai,lastfm,deezer
     volumes:
       - /home/abed_23/apps/music/navidrome/config:/data
       - /mnt/library/music:/music
@@ -421,6 +430,111 @@ services:
     networks:
       - caddy_net
 
+  # AudioMuse-AI PostgreSQL 15 database. Pinned to 15-alpine on purpose --
+  # AudioMuse-AI explicitly targets Postgres 15 (do not bump to 18; PGDATA
+  # stays at /var/lib/postgresql/data). Lives on the OS disk, never mergerfs.
+  audiomuse-db:
+    image: postgres:15-alpine
+    container_name: audiomuse-db
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      - TZ=${TZ}
+      - POSTGRES_USER=audiomuse
+      - POSTGRES_PASSWORD=${AUDIOMUSE_DB_PASSWORD}
+      - POSTGRES_DB=audiomusedb
+    volumes:
+      - /home/abed_23/apps/music/audiomuse/db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+      start_interval: 5s
+    # No `ports:` on purpose -- reachable by containers on caddy_net only.
+    networks:
+      - caddy_net
+
+  # AudioMuse-AI Web UI + REST API. Connects directly to http://navidrome:4533
+  # on caddy_net (configured via the browser Setup Wizard on first boot, not env
+  # vars). Published on 8000 for LAN access; gluetun-proton's 8000 is internal
+  # to its own namespace and does not conflict.
+  audiomuse-ai-flask:
+    image: ghcr.io/neptunehub/audiomuse-ai:latest
+    container_name: audiomuse-ai-flask
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    ports:
+      - 8000:8000
+    environment:
+      - SERVICE_TYPE=flask
+      - TZ=${TZ}
+      - POSTGRES_USER=audiomuse
+      - POSTGRES_PASSWORD=${AUDIOMUSE_DB_PASSWORD}
+      - POSTGRES_DB=audiomusedb
+      - POSTGRES_HOST=audiomuse-db
+      - POSTGRES_PORT=5432
+      - TEMP_DIR=/app/temp_audio
+    volumes:
+      - audiomuse-temp-flask:/app/temp_audio
+      - audiomuse-plugins-flask:/app/plugin/installed
+      - /home/abed_23/apps/music/audiomuse/tls:/app/tls
+      - /home/abed_23/apps/music/audiomuse/backup:/app/backup
+    depends_on:
+      audiomuse-db:
+        condition: service_healthy
+    networks:
+      - caddy_net
+
+  # AudioMuse-AI background worker (sonic analysis, lyrics, clustering, index
+  # builds). Defaults to the CPU image so it works regardless of host NVIDIA
+  # driver version and avoids VRAM contention with llama-embed / parakeet-stt /
+  # Tdarr on the RTX 2070 Super.
+  # To enable GPU acceleration (requires host NVIDIA driver >= 580.x / CUDA 13):
+  #   1. Change image to ghcr.io/neptunehub/audiomuse-ai:latest-nvidia
+  #   2. Add NVIDIA_VISIBLE_DEVICES=0, NVIDIA_DRIVER_CAPABILITIES=compute,utility,
+  #      and USE_GPU_CLUSTERING=true under environment
+  #   3. Add the `deploy.resources.reservations.devices` NVIDIA block (same as
+  #      llama-embed in AI/docker-compose.yml)
+  audiomuse-ai-worker:
+    image: ghcr.io/neptunehub/audiomuse-ai:latest
+    container_name: audiomuse-ai-worker
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      - SERVICE_TYPE=worker
+      - TZ=${TZ}
+      - POSTGRES_USER=audiomuse
+      - POSTGRES_PASSWORD=${AUDIOMUSE_DB_PASSWORD}
+      - POSTGRES_DB=audiomusedb
+      - POSTGRES_HOST=audiomuse-db
+      - POSTGRES_PORT=5432
+      - TEMP_DIR=/app/temp_audio
+    volumes:
+      - audiomuse-temp-worker:/app/temp_audio
+      - audiomuse-plugins-worker:/app/plugin/installed
+    depends_on:
+      audiomuse-db:
+        condition: service_healthy
+    networks:
+      - caddy_net
+
 
 networks:
   caddy_net:
@@ -432,3 +546,7 @@ volumes:
   ytdlp-cache:
   ytshim-cache:
   ytdlp-bin:
+  audiomuse-temp-flask:
+  audiomuse-temp-worker:
+  audiomuse-plugins-flask:
+  audiomuse-plugins-worker:
