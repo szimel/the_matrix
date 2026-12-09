@@ -63,10 +63,6 @@ services:
     networks:
       - caddy_net
 
-  # ---- Octo: the Subsonic proxy that adds search, streaming and downloads ----
-  # Runs in front of navidrome above. It answers the Subsonic API on 5274, adds
-  # songs you do not own (streamed from YouTube) and writes the ones you keep
-  # into /mnt/library/music, then asks navidrome to rescan.
   octo:
     image: ghcr.io/winters27/octo:latest
     container_name: octo
@@ -170,9 +166,6 @@ services:
     networks:
       - caddy_net
 
-  # Wraps yt-dlp behind two HTTP endpoints (/search, /stream). Octo streams
-  # outside songs through it. Its own container keeps yt-dlp's extractor
-  # breakage away from Octo, and it updates itself when YouTube changes.
   octo-yt-dlp-shim:
     image: ghcr.io/winters27/octo-yt-dlp-shim:latest
     container_name: octo-yt-dlp-shim
@@ -246,28 +239,6 @@ services:
         aliases:
           - octo-sonic
 
-  # ---- gluetun-proton: a SECOND tunnel, so Soulseek can be connectable ----
-  # One gluetun container is one tunnel and one namespace. It cannot hold two
-  # provider configs, so the music stack now runs its own alongside /media's.
-  # That is the whole reason this block exists:
-  #
-  #   /media's gluetun   -> PrivadoVPN -> transmission (torrents, no port fwd)
-  #   gluetun-proton     -> ProtonVPN  -> octo-slskd  (Soulseek, port fwd ON)
-  #
-  # Privado has no port forwarding and never will, so slskd could not be
-  # connectable while it rode that tunnel. Proton forwards one random port per
-  # session, and gluetun's native integration asks for it and opens it in its
-  # own firewall, so nothing has to be published or whitelisted by hand.
-  #
-  # NOTHING here needs a website UI. The only things to fill in are the env vars:
-  #   PROTON_WIREGUARD_PRIVATE_KEY   Proton account -> VPN -> WireGuard config
-  #   PROTON_COUNTRY                 defaults to Netherlands
-  #   GLUETUN_PROTON_CONTROL_API_KEY the key slskd uses to read the port back
-  #
-  # ONE manual step in the Proton account, and it is easy to miss: when you
-  # generate that WireGuard config, turn ON `NAT-PMP (Port Forwarding)` under
-  # "Select VPN options". A config generated without it connects fine and
-  # forwards nothing -- slskd then waits forever for a port and never joins.
   gluetun-proton:
     image: qmcgaw/gluetun:latest
     container_name: gluetun-proton
@@ -308,25 +279,6 @@ services:
         aliases:
           - slskd
 
-  # Octo's own slskd. Two slskd containers cannot be logged in to the same
-  # Soulseek account at once, and Octo drives slskd through its API rather than
-  # through a download folder it shares with anything else.
-  #
-  # It now rides `gluetun-proton` above rather than /media's gluetun. They are
-  # in the same file, so `service:` is correct here -- the cross-project
-  # `container:gluetun` form was only needed while the tunnel lived in /media.
-  # That also buys the depends_on below, which the old arrangement could not
-  # have.
-  #
-  # Still no `ports:` and no `networks:`: both belong to the namespace owner,
-  # and Compose refuses to combine network_mode with networks.
-  #
-  # What makes this the whole point of the change: SLSKD_VPN and
-  # SLSKD_VPN_PORT_FORWARDING make slskd poll gluetun's control server, take the
-  # forwarded port Proton hands out, and use it as its Soulseek listen port. It
-  # re-does that on every reconnect, so a new random port is not a problem. With
-  # the port open, searches reach peers that ignore firewalled clients and
-  # uploads can be requested at all.
   octo-slskd:
     image: slskd/slskd:latest
     container_name: octo-slskd
@@ -400,26 +352,6 @@ services:
     depends_on:
       - gluetun-proton
 
-  # ---- koito: the listening history (ListenBrainz-compatible scrobbler) ----
-  # Navidrome plays music but keeps no history you can query: no "what did I
-  # play in March", no top artists by year, nothing to look back at. Koito is
-  # that history. It answers the ListenBrainz API, so anything that can
-  # scrobble (navidrome via the vars above, Symfonium, Feishin, Amperfy, the
-  # Subsonic apps pointed at Octo's 5274) can send listens here instead of to
-  # listenbrainz.org, and the data stays on this box.
-  #
-  # Why these choices:
-  #   * v0.3.2, not :latest. Upstream calls the project unstable; `latest`
-  #     currently points at the same v0.3.2 but will move on its own. Bump the
-  #     tag here when you want the next one.
-  #   * No published port. Caddy dials http://koito:4110 on caddy_net and
-  #     navidrome dials the same address, so an internal name is enough.
-  #   * SQLite, no database container. Since v0.2.1 SQLite is the only
-  #     supported engine, and KOITO_DATABASE_URL now stops the app from
-  #     starting at all. Do not add one back.
-  #   * The volume is on the OS disk next to navidrome and octo, not on the
-  #     mergerfs pool (gotcha 10): it is a live SQLite database, and mergerfs is
-  #     the last place a database should live.
   koito:
     image: gabehf/koito:v0.3.2
     container_name: koito
@@ -470,59 +402,39 @@ services:
     # scrobble over HTTP and simply retry, so a health gate would only add a
     # way for the container to be considered down while it is serving fine.
 
-
-  # soulsync: OFF. Superseded by octo above -- Octo does the searching,
-  # streaming and grabbing that SoulSync was doing, with a dashboard and a real
-  # download queue. Left here commented rather than deleted so the answer to
-  # "what did that block look like" is still in the file.
-  #
-  # The staging volume /mnt/library/songs and the two /mnt/streaming completion
-  # paths are no longer used by anything. Nothing is deleted from them by this
-  # change; clean them up by hand once you are happy with Octo.
-  #
-  # soulsync:
-  #   image: ghcr.io/nezreka/soulsync:latest
-  #   container_name: soulsync
-  #   environment:
-  #     - PUID=${PUID}
-  #     - PGID=${PGID}
-  #     - TZ=${TZ}
-  #   volumes:
-  #     - /home/abed_23/apps/music/soulsync/config:/app/config
-  #     - /home/abed_23/apps/music/soulsync/logs:/app/logs
-  #     - /home/abed_23/apps/music/soulsync/data:/app/data
-  #     - /mnt/library/downloads/soulseek:/app/downloads
-  #     - /mnt/streaming/sabnzbd/complete/soulsync:/app/sabnzbd
-  #     - /mnt/streaming/transmission/complete/soulsync:/app/transmission
-  #     - /mnt/library/music:/music
-  #     - /mnt/library/songs:/app/Staging
-  #   ports:
-  #     - 8008:8008
-  #   restart: unless-stopped
-  #   stop_grace_period: 30s
-  #   networks:
-  #     - caddy_net
-
-  # slskd: OFF. The standalone Soulseek client, replaced by octo-slskd above,
-  # which is the same image in the same gluetun namespace -- only now Octo drives
-  # it. Keeping both would put two clients on one Soulseek account, which the
-  # network punishes. Keep this block for rollback: comment octo-slskd and octo,
-  # uncomment this, and the old behaviour is back.
-  #
-  # slskd:
-  #   image: slskd/slskd:latest
-  #   container_name: slskd
-  #   environment:
-  #     - PUID=${PUID}
-  #     - PGID=${PGID}
-  #     - TZ=${TZ}
-  #   volumes:
-  #     - /home/abed_23/apps/music/slskd:/app
-  #     - /mnt/library/downloads/soulseek:/downloads
-  #     - /mnt/library/music:/uploads
-  #   network_mode: "container:gluetun"
-  #   restart: unless-stopped
-  #   stop_grace_period: 30s
+  aurral:
+    image: ghcr.io/lklynet/aurral:3
+    container_name: aurral
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      # Writable output inside the library. Set the same path in
+      # Settings > Library > Library folder.
+      - LIBRARY_FOLDER=/data/downloads/aurral
+      # Keep Browse folders inside the media mount.
+      - FILE_BROWSE_ROOTS=/data
+    volumes:
+      # Database, settings, users, jobs, and yt-dlp staging (/config/_staging).
+      # On the OS disk next to navidrome and octo, NOT the mergerfs pool -- it
+      # is a live SQLite database (gotcha 10).
+      - /home/abed_23/apps/music/aurral/config:/config
+      # THE library, read-write, at /data. Same host dir navidrome mounts at
+      # /music, so Aurral's downloads are library music the moment they land.
+      - /mnt/library/music:/data
+    ports:
+      # Setup and LAN only. 3009 because 3001 is Grafana's. No music app should
+      # ever dial this -- Octo on 5274 is still the only music port.
+      - 3009:3001
+    networks:
+      - caddy_net
 
 networks:
   caddy_net:

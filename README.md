@@ -18,7 +18,7 @@ All folders reside on the host at `/home/abed_23/apps/`.
 
 * **`/media`** - The *Arr stack: Radarr, Sonarr, Prowlarr, Flaresolverr, SABnzbd (Usenet), Transmission + Gluetun (VPN). *Does not include Jellyfin — see `/streaming`.*
 * **`/streaming`** - Jellyfin and Seerr. Kept separate from `/media` so Arr-stack maintenance never takes the user-facing frontends down.
-* **`/music`** - Navidrome, and **Octo** (a Subsonic proxy that adds search, instant streaming and one-click downloads) with its three sidecars: `octo-yt-dlp-shim` (YouTube streaming), `octo-slskd` (Soulseek, riding the `/music` stack's own `gluetun-proton` tunnel so it has a forwarded port) and `octo-sonic` (audio analysis). SoulSync is **off** — Octo replaces it.
+* **`/music`** - Navidrome, and **Octo** (a Subsonic proxy that adds search, instant streaming and one-click downloads) with its three sidecars: `octo-yt-dlp-shim` (YouTube streaming), `octo-slskd` (Soulseek, riding the `/music` stack's own `gluetun-proton` tunnel so it has a forwarded port) and `octo-sonic` (audio analysis). SoulSync is **off** — Octo replaces it. Beside them sits **Aurral**, a discovery engine and one extra download source: it builds recommendations and flows, and writes what a flow picks into `music/downloads/aurral` inside the same tree, so navidrome scans it with no extra mount anywhere. It is never a playback path.
 * **`/misc`** - RomM (retro game library, with its own MariaDB) and Shelfarr (book acquisition).
 * **`/productivity`** - Vaultwarden, Actual Budget, Omni Tools, BentoPDF, plus **Vikunja** (task buckets) and **Outline** (the project archive). Both ship their own MCP server over Streamable HTTP, so Open WebUI talks to them directly — no sidecar and no `mcpo`.
 * **`/calendar`** - Radicale (CalDAV/CardDAV + VTODO) and `calendar-dav-mcp`, the MCP server that lets Open WebUI read/write the calendars. Kept out of `/productivity` because it holds live personal and family data plus its own password file.
@@ -58,6 +58,8 @@ On-disk shape:
 
 /mnt/library/           <- two 1 TB drives wearing one trench coat
 ├── music/
+│   └── downloads/aurral/   <- Aurral's output. INSIDE music/ on purpose: one tree,
+│                             one navidrome scan, no second directory to mount.
 ├── songs/              <- Soulsync staging
 ├── downloads/soulseek/
 └── actual-data/        <- Actual Budget SQLite. See gotcha 10.
@@ -85,6 +87,7 @@ Branches mount **before** the pool via `x-systemd.requires-mounts-for=`, and eve
 | music | octo-yt-dlp-shim | `ghcr.io/winters27/octo-yt-dlp-shim` | — | internal only; Octo dials `yt-dlp-shim:8080` through a `caddy_net` alias. Wraps yt-dlp so extractor breakage stays out of Octo. Named volumes `ytdlp-cache`, `ytshim-cache`, `ytdlp-bin` |
 | music | octo-sonic | `ghcr.io/winters27/octo-sonic` | — | internal only; reads each song once for transition profiles and "sounds alike". `read_only`, `mem_limit: 2g`, `cpus: 1`, runs as `${PUID}:${PGID}` — **not** the image's `nobody` default |
 | music | gluetun-proton | `qmcgaw/gluetun` | 5030 | **second tunnel.** ProtonVPN WireGuard, `VPN_PORT_FORWARDING=on` + `PORT_FORWARD_ONLY=on`, publishes 5030 and carries the `slskd` DNS alias. Owns `octo-slskd`'s namespace. Exists because Privado forwards no port |
+| music | aurral | `ghcr.io/lklynet/aurral:3` | 3009 → 3001 | **discovery, never a player.** One mount, `/mnt/library/music:/data` read-write, so its downloads land inside the tree navidrome already scans at `downloads/aurral` and its `.m3u` files are auto-imported by navidrome into real playlists. No music app dials it and its Subsonic server stays inside the container — Octo on 5274 is still the only music port. Config on the OS disk at `/home/abed_23/apps/music/aurral/config`. slskd deliberately **not** connected; yt-dlp only |
 | music | koito | `gabehf/koito:v0.3.2` | — | ListenBrainz-compatible scrobbler — the listening *history* Navidrome never kept. No published port: navidrome dials `http://koito:4110/apis/listenbrainz/1` and Caddy dials `http://koito:4110` over `caddy_net`. SQLite only (no db container since v0.2.1); data at `/home/abed_23/apps/music/koito` at `/etc/koito`, on the OS disk, **not** the pool |
 | music | octo-slskd | `slskd/slskd` | — | `network_mode: service:gluetun-proton` (same file, so `service:` is correct and `depends_on` works), no ports and no network of its own; Caddy dials `slskd:5030` through the alias on `gluetun-proton`. `SLSKD_VPN=true` + `SLSKD_VPN_PORT_FORWARDING=true` make it take Proton's forwarded port as its listen port. Octo drives it over the API |
 | misc | romm | `rommapp/romm` | 8091 → 8080 | retro game library; `/mnt/streaming/media/romm` at `/romm/library`; metadata from Hasheous, Playmatch, HLTB, Steam, Flashpoint, ScreenScraper, LaunchBox and RetroAchievements |
@@ -461,6 +464,19 @@ Vikunja holds the **pending work**; Outline holds the **archive**. Both speak MC
 * **Outline stores files locally.** `FILE_STORAGE: local`, no MinIO, and the data directory must be writable by **UID 1001**.
 * **Koito is the listening history, not another player.** Navidrome keeps no queryable listen history, so koito answers the ListenBrainz API and navidrome scrobbles to it at `http://koito:4110/apis/listenbrainz/1`. Two traps: `KOITO_DEFAULT_PASSWORD` is only read on **first boot** (afterwards the way back in is `docker exec -it koito ./app reset-password`), and koito's fallback password is the published `changeme`, so `KOITO_PASSWORD` has to exist in Dockhand **before** the first `up`. The token navidrome then asks for is koito's API key from Settings → API Keys, not a listenbrainz.org token.
 * **Vikunja's own docs call the CalDAV server "early alpha"** — it works with Apple Reminders but recurring tasks have a history of breaking the iOS sync. It also needs the `unaccent` extension; without it a fresh install fails at registration rather than at boot.
+
+### 16. Aurral is a discovery engine, and one directory is the whole trick
+
+Aurral is the second thing in `/music` that is not a music server. It reads the library, builds recommendations and flows, and downloads what a flow picks. It answers the Subsonic API too — ignore that; Octo on 5274 is still the only music port anything dials, and Aurral has no Caddy hostname.
+
+* **One tree, one mount, zero changes to navidrome and octo.** `/mnt/library/music:/data` in Aurral, read-write. Its output lands in `/mnt/library/music/downloads/aurral`, so navidrome picks it up on its next scan as ordinary music and no extra mount exists anywhere. There is no second directory and no `/music/aurral`.
+* **Playlists are the actual point.** Aurral writes an `.m3u` per flow and static playlist into `downloads/aurral/_playlists`. `ND_AUTOIMPORTPLAYLISTS` is on by default, so navidrome turns each into a real playlist, which the phone apps then see through Octo like any other. Imported playlists go to navidrome's **first admin user** and stay private until made public.
+* **Why not a `:ro` parent plus a `:rw` child.** That was the earlier draft and it is the worse shape. Docker's recursive read-only handling makes a writable mount nested inside a read-only one kernel-dependent — best effort, Linux 5.12+ — which is the "I made the subfolder writable and it still says read-only filesystem" failure. One mount avoids it entirely.
+* **The trade is real: Aurral can write anywhere under `/music`.** The guard rails are in the UI, not the mount. **Settings → Library → Read-only folders → Add folder `/data`** (and `/data/downloads/aurral` as the writable Library folder) keeps its own behaviour scoped. **Settings → Monitoring → Default rules → Back catalogue "Nothing", New releases off** stops it downloading whole albums. And **do not run Settings → Library → Clean up Library** — that is the one action that renames and retags every file it can see, library included. Octo owns cleaning and health in this stack.
+* **slskd is deliberately not connected.** Aurral deletes the files it did not import from a slskd download folder, so pointing it at `octo-slskd` lets it eat Octo's in-flight downloads; and one Soulseek account cannot be logged in twice (gotcha 14), so a second slskd needs a second account.
+* **The built-in yt-dlp is the only download source and needs nothing else.** The image carries yt-dlp, ffmpeg and Node, keeps yt-dlp current in `/config/yt-dlp` with checksum verification, and sits last in the priority list. Do not set `AURRAL_YTDLP_ASSET` to an empty value to "pin" it — that freezes the build inside the image and YouTube outruns it within weeks.
+* **Host port is 3009, not 3001.** Grafana already owns 3001. The UI is on the LAN for setup and for reading Discover; nothing needs a Caddy hostname, and no phone app should be pointed at it.
+* **`/config` lives at `/home/abed_23/apps/music/aurral/config` on the OS disk**, same reasoning as gotcha 10, and it also holds yt-dlp's staging folder. Never move it onto the pool.
 
 ## 🚀 How to update a service
 
