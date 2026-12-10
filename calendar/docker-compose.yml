@@ -1,5 +1,6 @@
 # =============================================================================
-# calendar stack — Radicale (CalDAV/CardDAV + VTODO) + dav-mcp (MCP HTTP server)
+# calendar stack — Radicale (CalDAV/CardDAV + VTODO)
+# (calendar-dav-mcp moved to the /mcp stack; still reaches radicale:5232 on caddy_net)
 # Host: The Matrix.  Path: /home/abed_23/apps/calendar/
 # =============================================================================
 # Dockhand notes:
@@ -28,28 +29,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
-
-  calendar-dav-mcp:
-    image: ghcr.io/philflowio/dav-mcp:latest
-    container_name: calendar-dav-mcp
-    restart: unless-stopped
-    depends_on:
-      radicale:
-        condition: service_healthy
-    environment:
-      NODE_ENV: production
-      # --- link to Radicale: done HERE, in compose, not in Open WebUI ---
-      # "radicale" is the service name above; both containers sit on caddy_net.
-      AUTH_METHOD: Basic
-      CALDAV_SERVER_URL: http://radicale:5232
-      CALDAV_USERNAME: ${CALDAV_USERNAME}
-      CALDAV_PASSWORD: ${CALDAV_PASSWORD}
-      # --- link to Open WebUI: token checked HERE, pasted into Open WebUI ---
-      BEARER_TOKEN: ${DAVMCP_BEARER_TOKEN}
-      # 3000 is taken by Dockhand, so move it.
-      PORT: "8811"
-    networks:
-      - caddy_net
 
 networks:
   caddy_net:

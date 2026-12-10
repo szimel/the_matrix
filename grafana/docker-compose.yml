@@ -16,7 +16,6 @@ services:
       - "host.docker.internal:host-gateway"
     networks:
       - caddy_net
-
   cadvisor:
     image: ghcr.io/google/cadvisor:latest
     container_name: cadvisor
@@ -43,7 +42,6 @@ services:
       - /dev/disk/:/dev/disk:ro
     networks:
       - caddy_net
-
   node-exporter:
     image: quay.io/prometheus/node-exporter:latest
     container_name: node-exporter
@@ -57,7 +55,6 @@ services:
       - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)"
     volumes:
       - /:/host:ro,rslave
-
   nvidia-gpu-exporter:
     image: utkuozdemir/nvidia_gpu_exporter:latest
     container_name: nvidia-gpu-exporter
@@ -73,7 +70,6 @@ services:
               capabilities: [gpu]
     networks:
       - caddy_net
-
   grafana:
     image: grafana/grafana:latest
     container_name: grafana
@@ -96,34 +92,6 @@ services:
       - /home/abed_23/apps/grafana/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
     networks:
       - caddy_net
-
-  mcp-grafana:
-    image: grafana/mcp-grafana:latest
-    container_name: mcp-grafana
-    restart: unless-stopped
-    # -t streamable-http is required: the image defaults to SSE, which Open WebUI cannot use.
-    command:
-      - "-t"
-      - "streamable-http"
-      - "--address"
-      - ":8069"
-      - "--allowed-hosts"
-      - "mcp-grafana:8069,localhost:8069,127.0.0.1:8069"
-      # - "--disable-api"
-      # - "--disable-oncall"
-      # - "--disable-incident"
-      # - "--disable-notebooks"
-      # - "--disable-provisioning"
-      # - "--disable-admin"
-      # - "--disable-assistant"
-    environment:
-      - GRAFANA_URL=http://grafana:3000
-      - GRAFANA_SERVICE_ACCOUNT_TOKEN=${GRAFANA_MCP_TOKEN}
-      - MCP_GRAFANA_SERVER_TOKEN=${GRAFANA_MCP_SERVER_TOKEN}
-    networks:
-      - caddy_net
-
-  # Drive health monitoring
   smartctl-exporter:
     image: prometheuscommunity/smartctl-exporter:latest
     container_name: smartctl-exporter

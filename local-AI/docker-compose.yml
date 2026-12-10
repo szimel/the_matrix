@@ -1,0 +1,93 @@
+# =============================================================================
+# local-AI stack — local GPU inference servers for Open WebUI
+# Host: The Matrix.  Path: /home/abed_23/apps/local-AI/
+# Split out of the old /AI stack. Both services stay on the external
+# caddy_net network (internal-only, no published ports) so Open WebUI in
+# the /open-webUI stack still reaches them by container name:
+#   llama-embed  -> http://llama-embed:8080/v1
+#   parakeet-stt -> http://parakeet-stt:5092/v1
+# Env needed in THIS stack (Dockhand Environment tab): IP_1 (llama-embed host bind)
+# =============================================================================
+services:
+  llama-embed:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    container_name: llama-embed
+    restart: unless-stopped
+    # Local CUDA embedding server for Open WebUI (replaces in-process SentenceTransformers/PyTorch).
+    # Internal-only on caddy_net -> Open WebUI connects at http://llama-embed:8080/v1 (no host port needed).
+    # Uses ~800MB-1GB VRAM on the RTX 2070 Super.
+    volumes:
+      - /home/abed_23/apps/local-AI/llama-embed/cache:/root/.cache/llama.cpp
+    command:
+      - -hf
+      - Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0
+      - --embeddings
+      - --pooling
+      - last
+      - --alias
+      - qwen3-embedding-0.6b
+      - --host
+      - ${IP_1}
+      - --port
+      - "8080"
+      - -ngl
+      - "99"
+      - -np
+      - "1"
+      - -c
+      - "2048"
+      - -b
+      - "1024"
+      - -ub
+      - "1024"
+      - -fa
+      - "on"
+      - --sleep-idle-seconds
+      - "1200"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      - caddy_net
+  parakeet-stt:
+    build:
+      dockerfile_inline: |
+        FROM ghcr.io/achetronic/parakeet:latest AS int8-models
+        FROM ghcr.io/achetronic/parakeet:latest-cuda
+        RUN rm -rf /models/asr/fp32 /models/diarization/fp32
+        COPY --from=int8-models /models/asr/int8 /models/asr/int8
+        COPY --from=int8-models /models/diarization/int8 /models/diarization/int8
+        ENV PARAKEET_MODEL_PRECISION=int8
+    image: parakeet-stt:cuda-int8
+    container_name: parakeet-stt
+    restart: unless-stopped
+    # Local CUDA INT8 Parakeet TDT 0.6B v3 server for Open WebUI.
+    # Internal-only on caddy_net -> Open WebUI connects at http://parakeet-stt:5092/v1
+    # Uses ~670 MB VRAM with 1 worker on the RTX 2070 Super.
+    environment:
+      - PARAKEET_PORT=5092
+      - PARAKEET_GPU=cuda
+      - PARAKEET_GPU_DEVICES=0
+      - PARAKEET_MODEL_PRECISION=int8
+      - PARAKEET_WORKERS=1
+      - PARAKEET_MODEL_UNLOAD_AFTER_IDLE_DURATION=10m
+      - PARAKEET_LONG_AUDIO=true
+      - PARAKEET_CHUNK_SECONDS=60
+      - PARAKEET_CHUNK_OVERLAP_SECONDS=15
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      - caddy_net
+
+networks:
+  caddy_net:
+    external: true

@@ -1,0 +1,105 @@
+# =============================================================================
+# open-webUI stack — Open WebUI + tika, open-terminal, doormouse, playwright, searxng
+# Host: The Matrix.  Path: /home/abed_23/apps/open-webUI/
+# Split out of the old /AI stack: llama-embed + parakeet-stt now live in
+# /local-AI, and actual-mcp now lives in /mcp. All three stacks share the
+# external caddy_net network, so service-name DNS (llama-embed, parakeet-stt,
+# actual-mcp, ...) still resolves across stacks — do not rename containers.
+# =============================================================================
+services:
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: open-webui
+    environment:
+      - TZ=${TZ}
+      - AUDIO_TTS_OPENAI_PARAMS={"response_format":"wav"}
+      - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY}
+
+      # ── Lean-out: everything model-ish is remote via OpenRouter ──
+      - ENABLE_IMAGE_GENERATION=false # HIGH — already default, keep explicit
+      # ENABLE_RAG_LOCAL_WIKI: "false"   # HIGH
+      - UVICORN_WORKERS=1             # HIGH — each extra worker is a full copy of the app
+
+      # document extraction -> tika (the default pypdf path leaks memory)
+      # TIKA_SERVER_VERSION must match the tika image's major version above (4.2.0 -> 4).
+      # 3 selects the old JSON-less endpoint and every upload fails with a JSONDecodeError.
+      - CONTENT_EXTRACTION_ENGINE=tika
+      - TIKA_SERVER_URL=http://tika:9998
+      - TIKA_SERVER_VERSION=4
+
+      # sqlite footprint
+      - DATABASE_POOL_SIZE=8
+      - DATABASE_SQLITE_PRAGMA_CACHE_SIZE=-2000
+      - DATABASE_SQLITE_PRAGMA_MMAP_SIZE=0
+      - DATABASE_USER_ACTIVE_STATUS_UPDATE_INTERVAL=300
+      - ENABLE_REALTIME_CHAT_SAVE=false
+
+      # cpu
+      - ENABLE_COMPRESSION_MIDDLEWARE=false
+      - ENABLE_ORJSON=true
+      # testing for higher timeouts
+      - AIOHTTP_CLIENT_TIMEOUT=300
+    volumes:
+      - /home/abed_23/apps/open-webUI/open-webui/data:/app/backend/data
+    ports:
+      - 8081:8080
+    restart: unless-stopped
+    stop_grace_period: 30s
+    networks:
+      - caddy_net
+  tika:
+    # PINNED, not :latest. Tika 4.x serves /tika/text as text/plain instead of JSON,
+    # so a silent 3.x->4.x bump breaks every upload until Open WebUI's
+    # "Tika Server Version" is switched to 4.x. Bump this tag and that setting together.
+    # Digest = the 4.2.0 (== current :latest) multi-arch index, checked 2026-11-29.
+    image: apache/tika:4.2.0@sha256:c33c3cf12f4e845463302db469d2e7c723b9be1385a6eee5e79bf1e179bd31da
+    container_name: tika
+    restart: unless-stopped
+    environment:
+      - JAVA_TOOL_OPTIONS=-Xmx512m
+    networks:
+      - caddy_net
+  open-terminal:
+    image: ghcr.io/open-webui/open-terminal:latest
+    container_name: open-terminal
+    environment:
+        - OPEN_TERMINAL_API_KEY=${OPEN_TERMINAL_API_KEY}
+    volumes:
+        - /home/abed_23/apps/open-webUI/open-terminal:/home/user
+    mem_limit: 1g            # hard ceiling
+    mem_reservation: 256m    
+    networks:
+      - caddy_net
+  doormouse:
+    image: ghcr.io/darksworm/doormouse:latest
+    container_name: doormouse
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - /home/abed_23/apps/open-webUI/doormouse/config.toml:/app/config.toml:ro
+  playwright:
+    image: mcr.microsoft.com/playwright:v1.60.0-noble  # MUST match the playwright@x.y.z in command below AND OWUI's requirements.txt
+    container_name: playwright
+    command: npx -y playwright@1.60.0 run-server --port 3000 --host ${IP}
+    # JS-rendering page loader for Open WebUI (WEB_LOADER_ENGINE=playwright).
+    # Rides the Mullvad exit like searxng does, so page renders are anonymous too.
+    # Idle ~100MB (server only); chromium spawns per page load and exits, mem_limit caps the peak.
+    networks: 
+      - caddy_net
+    restart: unless-stopped
+    mem_limit: 1g
+  searxng:
+    image: searxng/searxng:latest
+    container_name: searxng
+    ports:
+      - "8082:8080" # Map host port 8080 to SearXNG internal port 8080
+    networks:
+      - caddy_net
+    restart: unless-stopped
+    volumes:
+      # settings.yml is untracked (holds secret_key) — lives on the host next to this stack's other app dirs
+      - /home/abed_23/apps/open-webUI/searxng/settings.yml:/etc/searxng/settings.yml:ro
+
+networks:
+  caddy_net:
+    external: true

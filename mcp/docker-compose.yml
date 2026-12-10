@@ -1,0 +1,85 @@
+# =============================================================================
+# mcp stack — MCP servers for Open WebUI
+# Host: The Matrix.  Path: /home/abed_23/apps/mcp/
+# Split out of /AI (actual-mcp), /grafana (mcp-grafana) and /calendar
+# (calendar-dav-mcp). All three stay on the external caddy_net network so
+# Open WebUI still reaches them by container name, and so they can still
+# reach grafana:3000 and radicale:5232 in their home stacks. No cross-stack
+# depends_on is possible — ordering is handled by restart: unless-stopped.
+# Env needed in THIS stack (Dockhand Environment tab):
+#   actual-mcp:       ACTUAL_PASSWORD, BEARER_TOKEN
+#   mcp-grafana:      GRAFANA_MCP_TOKEN, GRAFANA_MCP_SERVER_TOKEN
+#   calendar-dav-mcp: CALDAV_USERNAME, CALDAV_PASSWORD, DAVMCP_BEARER_TOKEN
+# =============================================================================
+services:
+  actual-mcp:
+    image: sstefanov/actual-mcp:latest
+    container_name: actual-mcp
+    restart: unless-stopped
+    # --sse = HTTP mode (streamable-http + legacy SSE); default is stdio, which Open WebUI can't use
+    # --enable-write = REQUIRED for your Target-split flow (update-transaction writes)
+    # --enable-bearer = refuses connections without the token below
+    command:
+      - --sse
+      - --enable-write
+      - --enable-bearer
+    environment:
+      ACTUAL_SERVER_URL: "https://budget.bigdaddyz.com"
+      ACTUAL_PASSWORD: ${ACTUAL_PASSWORD}
+      # ACTUAL_BUDGET_ENCRYPTION_PASSWORD: "xyz"     # uncomment ONLY if your budget has a separate E2E encryption password
+      # ACTUAL_BUDGET_SYNC_ID: "budget-id"           # uncomment only if you run multiple budgets
+      BEARER_TOKEN: ${BEARER_TOKEN}
+    networks:
+      - caddy_net
+  mcp-grafana:
+    image: grafana/mcp-grafana:latest
+    container_name: mcp-grafana
+    restart: unless-stopped
+    # -t streamable-http is required: the image defaults to SSE, which Open WebUI cannot use.
+    command:
+      - "-t"
+      - "streamable-http"
+      - "--address"
+      - ":8069"
+      - "--allowed-hosts"
+      - "mcp-grafana:8069,localhost:8069,127.0.0.1:8069"
+      # - "--disable-api"
+      # - "--disable-oncall"
+      # - "--disable-incident"
+      # - "--disable-notebooks"
+      # - "--disable-provisioning"
+      # - "--disable-admin"
+      # - "--disable-assistant"
+    environment:
+      - GRAFANA_URL=http://grafana:3000
+      - GRAFANA_SERVICE_ACCOUNT_TOKEN=${GRAFANA_MCP_TOKEN}
+      - MCP_GRAFANA_SERVER_TOKEN=${GRAFANA_MCP_SERVER_TOKEN}
+    networks:
+      - caddy_net
+
+  # Drive health monitoring
+  calendar-dav-mcp:
+    image: ghcr.io/philflowio/dav-mcp:latest
+    container_name: calendar-dav-mcp
+    restart: unless-stopped
+    # NOTE: radicale lives in the /calendar stack now (no cross-stack depends_on).
+    # Both stacks are on caddy_net, so http://radicale:5232 still resolves.
+    # If Radicale is down at boot, this container's restart policy brings it back.
+    environment:
+      NODE_ENV: production
+      # --- link to Radicale: done HERE, in compose, not in Open WebUI ---
+      # "radicale" is the service name in the /calendar stack; both sit on caddy_net.
+      AUTH_METHOD: Basic
+      CALDAV_SERVER_URL: http://radicale:5232
+      CALDAV_USERNAME: ${CALDAV_USERNAME}
+      CALDAV_PASSWORD: ${CALDAV_PASSWORD}
+      # --- link to Open WebUI: token checked HERE, pasted into Open WebUI ---
+      BEARER_TOKEN: ${DAVMCP_BEARER_TOKEN}
+      # 3000 is taken by Dockhand, so move it.
+      PORT: "8811"
+    networks:
+      - caddy_net
+
+networks:
+  caddy_net:
+    external: true
