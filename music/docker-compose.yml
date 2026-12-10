@@ -328,6 +328,7 @@ services:
       # Re-read the shared folders daily so new songs are shared too.
       - SLSKD_SHARE_CACHE_RETENTION=1440
       - SLSKD_SLSK_DNET_CHILDREN=5
+      - SLSKD_THROTTLING_SEARCH_INCOMING_CONCURRENCY=2
       # Polite limits: 4 uploads at once, 2048 KiB/s in total, so sharing never
       # crowds out streaming from this server.
       - SLSKD_UPLOAD_SLOTS=4
