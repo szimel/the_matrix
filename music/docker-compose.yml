@@ -305,12 +305,6 @@ services:
       # Lets Octo (signed in as slskd's administrator) change slskd.yml through
       # slskd's API. The dashboard's "Share my library" switch needs this.
       - SLSKD_REMOTE_CONFIGURATION=true
-      # Finished files land in the same /music Octo watches, so the move into
-      # the library is instant and Octo always sees its own file. Incomplete
-      # transfers stay in /app/incomplete inside the state dir, which is not
-      # under /music, so partial files never enter the scan.
-      # NOTE: an explicit directories.downloads in slskd.yml outranks this
-      # (slskd precedence: env < yaml). Do not write one there.
       - SLSKD_DOWNLOADS_DIR=/music
       # The Soulseek network account -- NOT slskd's own login.
       - SLSKD_SLSK_USERNAME=${SLSKD_SOULSEEK_USERNAME:-}
@@ -333,6 +327,7 @@ services:
       - 'SLSKD_SHARE_FILTER=\.octo-;\.octo-tmp;\.part;\.tmp'
       # Re-read the shared folders daily so new songs are shared too.
       - SLSKD_SHARE_CACHE_RETENTION=1440
+      - SLSKD_SLSK_DNET_CHILDREN=5
       # Polite limits: 4 uploads at once, 2048 KiB/s in total, so sharing never
       # crowds out streaming from this server.
       - SLSKD_UPLOAD_SLOTS=4
