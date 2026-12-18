@@ -47,18 +47,11 @@ services:
       # Scrobbles go to koito, further down this file. The base URL is the
       # container address on caddy_net, not a hostname: navidrome never leaves
       # the compose network to reach koito, so nothing public is involved.
-      # The ListenBrainz *token* is deliberately NOT here -- it is a per-user
-      # setting (Settings -> Personal) and it has to be koito's generated API
-      # key, not a listenbrainz.org one. Enabling this without a token sends
-      # nothing; it just makes the switch appear.
       - ND_LISTENBRAINZ_ENABLED=true
       - ND_LISTENBRAINZ_BASEURL=http://koito:4110/apis/listenbrainz/1
       # AudioMuse-AI plugin support. Drop audiomuseai.ndp into
       # /home/abed_23/apps/music/navidrome/config/plugins and enable it under
-      # Navidrome Settings -> Plugins. Putting audiomuseai first in ND_AGENTS
-      # routes Navidrome's Instant Mix and getArtistInfo (similar artists) to
-      # AudioMuse-AI; note that Octo still intercepts getSimilarSongs2 for
-      # Arpeggi's Song/Artist Radio so outside-library discovery keeps working.
+      # Navidrome Settings -> Plugins
       - ND_PLUGINS_ENABLED=true
       - ND_PLUGINS_AUTORELOAD=true
       - ND_AGENTS=audiomuseai,lastfm,deezer
@@ -315,8 +308,6 @@ services:
       - SLSKD_PASSWORD=${SLSKD_PASSWORD:-slskd}
       # Primary API key (Administrator role by default, 16-255 chars). Used by
       # Aurral (Settings > Downloads > slskd) alongside Octo's username/password
-      # login so both clients share this single slskd instance. Set in Dockhand
-      # before recreating octo-slskd (e.g. `openssl rand -hex 24`).
       - SLSKD_API_KEY=${SLSKD_API_KEY}
       # Whether slskd shares at all is deliberately NOT set here: Octo's
       # ShareLibrary switch owns the share list and writes it through the API.
@@ -333,11 +324,6 @@ services:
       # crowds out streaming from this server.
       - SLSKD_UPLOAD_SLOTS=4
       - SLSKD_UPLOAD_SPEED_LIMIT=2048
-      # --- VPN integration: the reason this container has a tunnel of its own ---
-      # slskd polls gluetun-proton's control server, and only joins Soulseek
-      # while that tunnel reports connected. gluetun's firewall already drops
-      # anything not on tun0, so this is not the kill switch -- it is how the
-      # forwarded port gets here.
       - SLSKD_VPN=true
       # "The VPN hands me a port after connecting." This is what makes slskd set
       # its Soulseek listen port from the forwarded port instead of from
@@ -353,7 +339,6 @@ services:
       # old /home/abed_23/apps/music/slskd, which stays for rollback.
       - /home/abed_23/apps/music/octo/slskd:/app
       - /mnt/library/music:/music
-      # The same library again, read-only, for sharing back.
       - /mnt/library/music:/share:ro
     # service:, not container: -- gluetun-proton is in THIS file. It also means
     # Docker starts the tunnel first, and recreating the tunnel recreates this
@@ -377,13 +362,11 @@ services:
       - KOITO_DEFAULT_USERNAME=${KOITO_USERNAME:-admin}
       - KOITO_DEFAULT_PASSWORD=${KOITO_PASSWORD}
       # Off: the stats pages are readable without logging in, which is what you
-      # want for a LAN-only dashboard. Turn it on the day this gets a public
-      # hostname in the Caddyfile.
       - KOITO_LOGIN_GATE=TRUE
       - KOITO_FORCE_TZ=${TZ}
-      - KOITO_SUBSONIC_URL=${KOITO_SUBSONIC_URL:-http://navidrome:4533}
-      - KOITO_SUBSONIC_PARAMS=${KOITO_SUBSONIC_PARAMS:-}
-      - KOITO_LOGIN_GATE=true
+      - KOITO_ENABLE_LBZ_RELAY=true
+      - KOITO_LBZ_RELAY_URL=https://api.listenbrainz.org/1
+      - KOITO_LBZ_RELAY_TOKEN=${LISTEN_BRAINZ_API}
     volumes:
       # koito.db (SQLite + WAL), imported listens and the image cache.
       - /home/abed_23/apps/music/koito:/etc/koito
@@ -412,16 +395,9 @@ services:
       - FILE_BROWSE_ROOTS=/music
     volumes:
       # Database, settings, users, jobs, and yt-dlp staging (/config/_staging).
-      # On the OS disk next to navidrome and octo, NOT the mergerfs pool -- it
-      # is a live SQLite database (gotcha 10).
       - /home/abed_23/apps/music/aurral/config:/config
-      # THE library, read-write, at /music. Same host dir and container path as
-      # navidrome, octo, and octo-slskd, so Aurral's downloads are library music
-      # the moment they land and slskd's reported paths match directly.
       - /mnt/library/music:/music
     ports:
-      # Setup and LAN only. 3009 because 3001 is Grafana's. No music app should
-      # ever dial this -- Octo on 5274 is still the only music port.
       - 3009:3001
     networks:
       - caddy_net
@@ -453,7 +429,6 @@ services:
       retries: 3
       start_period: 15s
       start_interval: 5s
-    # No `ports:` on purpose -- reachable by containers on caddy_net only.
     networks:
       - caddy_net
 
@@ -499,10 +474,6 @@ services:
   # already committed to llama-embed, parakeet-stt and Tdarr NVENC. There is no
   # GPU passthrough here at all -- no runtime: nvidia, no NVIDIA_* env vars and
   # no deploy.resources.reservations.devices block.
-  # NOTE: USE_GPU_CLUSTERING is persisted in app_config by the Setup Wizard and
-  # THAT value outranks this env var. Keep the toggle off under
-  # Administration -> Setup Wizard -> GPU clustering or cuML will try to load
-  # on a host without CUDA.
   audiomuse-ai-worker:
     image: ghcr.io/neptunehub/audiomuse-ai:latest
     container_name: audiomuse-ai-worker
@@ -523,8 +494,6 @@ services:
       - POSTGRES_PORT=5432
       - TEMP_DIR=/app/temp_audio
       - USE_GPU_CLUSTERING=false
-      # Was a VRAM lever on the GPU image; harmless on CPU and it keeps the
-      # analysis loop from reloading the models between songs.
       - PER_SONG_MODEL_RELOAD=false
     volumes:
       - audiomuse-temp-worker:/app/temp_audio
