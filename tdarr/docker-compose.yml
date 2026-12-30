@@ -62,12 +62,14 @@ services:
       - /mnt/ssd_cache:/ssd_cache
     restart: unless-stopped
     stop_grace_period: 30s
-    # limit read/write to 100mbs
+    # limit read/write to 100 MB/s
     blkio_config:
       device_write_bps:
-        0:
-          path: /dev/sdd
-          rate: 100mb
+        - path: /dev/sdd
+          rate: '100mb'
+      device_read_bps:
+        - path: /dev/sdd
+          rate: '100mb'
     networks:
       - caddy_net
 
