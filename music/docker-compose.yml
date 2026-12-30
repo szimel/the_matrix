@@ -13,8 +13,10 @@
 #   /home/abed_23/apps/music/koito           /etc/koito    (koito: sqlite db + listens)
 #   /mnt/library/songs                       /app/Staging  (soulsync -- OFF, see below)
 #   /mnt/library/downloads/soulseek          /downloads    (legacy slskd -- OFF, see below)
-#   /mnt/streaming/transmission/complete/soulsync   /app/transmission  (soulsync -- OFF)
-#   /mnt/streaming/sabnzbd/complete/soulsync        /app/sabnzbd       (soulsync -- OFF)
+#   /mnt/ssd_cache/transmission/complete/soulsync   /app/transmission  (soulsync -- OFF)
+#   /mnt/ssd_cache/sabnzbd/complete/soulsync        /app/sabnzbd       (soulsync -- OFF)
+#   (those two moved with the download clients: the old /mnt/streaming NVMe is
+#   now /mnt/ssd_cache, and the 10 TB took the /mnt/streaming name)
 #
 # SoulSync and the standalone slskd are both commented out. Octo replaces them
 # with a stack of its own:

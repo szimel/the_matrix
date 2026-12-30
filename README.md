@@ -35,11 +35,12 @@ All folders reside on the host at `/home/abed_23/apps/`.
 
 ## 💾 Storage layout
 
-Four mounts, all defined in `/etc/fstab` and referenced by **UUID** (never `/dev/sdX`, which shuffles between boots):
+Five mounts, all defined in `/etc/fstab` and referenced by **UUID** (never `/dev/sdX`, which shuffles between boots):
 
 | Host path | What it actually is | How containers see it |
 | --- | --- | --- |
-| `/mnt/streaming` | 2 TB NVMe. Movies, TV, both download clients, Tdarr scratch, RomM library | `/data` (Jellyfin mounts `/mnt/streaming/media` at `/data:ro`) |
+| `/mnt/streaming` | **10 TB SAS drive (the library).** Movies, TV, Tdarr output (`ready/`) and Tdarr scratch | `/data` (Jellyfin mounts `/mnt/streaming/media` at `/data:ro`) |
+| `/mnt/ssd_cache` | **Old 2 TB NVMe, renamed (the cache).** Both download clients' `incomplete/`, `complete/` and `pretdarr/` | `/data` for the download clients; `/ssd_cache` for Tdarr |
 | `/mnt/ssd1tb` | 1 TB SSD. A **mergerfs branch** — never target it directly | folded into `/mnt/library` |
 | `/mnt/hdd1tb` | 1 TB HDD. Also a **branch** | folded into `/mnt/library` |
 | `/mnt/library` | mergerfs pool of those two 1 TB drives: music, Soulseek, staging | `/mnt/library/...` |
@@ -48,13 +49,21 @@ Four mounts, all defined in `/etc/fstab` and referenced by **UUID** (never `/dev
 On-disk shape:
 
 ```
-/mnt/streaming/
+/mnt/streaming/          <- 10 TB SAS, the library
 ├── media/movies
 ├── media/tv
 ├── media/romm/         <- RomM: roms/<platform>/ and bios/<platform>/
+├── ready/              <- where Tdarr writes cleaned-up files; Radarr/Sonarr import from here
+│   ├── movies/
+│   └── tv/
+└── tdarr/              <- Tdarr scratch; sibling of media ON PURPOSE
+
+/mnt/ssd_cache/          <- old 2 TB NVMe, the cache (download clients + Tdarr's watch folders)
 ├── transmission/{complete,incomplete}
 ├── sabnzbd/{complete,incomplete}
-└── tdarr/              <- Tdarr scratch; sibling of media ON PURPOSE
+└── pretdarr/           <- where both clients move finished files; Tdarr watches /ssd_cache/pretdarr
+    ├── radarr/
+    └── sonarr/
 
 /mnt/library/           <- two 1 TB drives wearing one trench coat
 ├── music/                  <- Aurral writes here directly, same tree as Octo
@@ -63,7 +72,7 @@ On-disk shape:
 └── actual-data/        <- Actual Budget SQLite. See gotcha 10.
 ```
 
-**Why every media container mounts the whole drive at `/data`** rather than the individual folders: Radarr and Sonarr have to see the download folder *and* the library through the same mount. Two separate binds of the same disk look like two filesystems to Docker, and every import silently becomes a full copy instead of a hardlink — slow, and it doubles the disk usage for no reason.
+**Why every media container mounts the whole drive at `/data`** rather than the individual folders: Radarr and Sonarr have to see Tdarr's output *and* the library through the same mount. Two separate binds of the same disk look like two filesystems to Docker, and every import silently becomes a full copy instead of a hardlink — slow, and it doubles the disk usage for no reason. Since the 10 TB arrived the import source is `ready/` rather than a download folder, but the rule is the same: the Arr and the folder it imports *from* must be on one mount. The download clients mount their drive (the cache SSD) the same way, so a category move inside their own tree is a rename.
 
 Branches mount **before** the pool via `x-systemd.requires-mounts-for=`, and every one of these lines carries `nofail`. The consequence is worth knowing: if a branch doesn't mount, the pool still comes up on one drive and half your music simply isn't there.
 
@@ -72,8 +81,8 @@ Branches mount **before** the pool via `x-systemd.requires-mounts-for=`, and eve
 | Stack | Service | Container / image | Host port | Notes |
 | --- | --- | --- | --- | --- |
 | media | gluetun | `qmcgaw/gluetun` | 9091, 51413/tcp+udp | PrivadoVPN OpenVPN (Eweka bundle); owns **transmission's** network only. No longer publishes 5030 and no longer carries the `slskd` alias — those moved to `gluetun-proton` in `/music` |
-| media | transmission | `lscr.io/linuxserver/transmission` | — | `network_mode: service:gluetun`, no port mapping of its own; `/mnt/streaming` at `/data` |
-| media | sabnzbd | `lscr.io/linuxserver/sabnzbd` | 8083 | Usenet downloader; own network on `caddy_net` — no VPN (traffic is SSL to the provider); `/mnt/streaming` at `/data` so imports stay as hardlinks |
+| media | transmission | `lscr.io/linuxserver/transmission` | — | `network_mode: service:gluetun`, no port mapping of its own; `/mnt/ssd_cache` at `/data` (cache SSD, not the library) |
+| media | sabnzbd | `lscr.io/linuxserver/sabnzbd` | 8083 | Usenet downloader; own network on `caddy_net` — no VPN (traffic is SSL to the provider); `/mnt/ssd_cache` at `/data` |
 | media | prowlarr | `lscr.io/linuxserver/prowlarr` | 9696 | indexer manager |
 | media | radarr | `lscr.io/linuxserver/radarr` | 7878 | |
 | media | sonarr | `lscr.io/linuxserver/sonarr` | 8989 | |
@@ -91,8 +100,8 @@ Branches mount **before** the pool via `x-systemd.requires-mounts-for=`, and eve
 | misc | romm | `rommapp/romm` | 8091 → 8080 | retro game library; `/mnt/streaming/media/romm` at `/romm/library`; metadata from Hasheous, Playmatch, HLTB, Steam, Flashpoint, ScreenScraper, LaunchBox and RetroAchievements |
 | misc | romm-db | `mariadb` | — | RomM's database, healthchecked, `depends_on` gates RomM |
 | misc | shelfarr | `ghcr.io/pedro-revez-silva/shelfarr` | 5056 → 80 | book acquisition; `/mnt/streaming` at `/data`; `SOLID_QUEUE_IN_PUMA=1` |
-| tdarr | tdarr | `ghcr.io/haveagitgat/tdarr` | 8265, 8266 | server, no GPU |
-| tdarr | tdarr-node | `ghcr.io/haveagitgat/tdarr_node` | — | **NVENC** via `runtime: nvidia` + `NVIDIA_DRIVER_CAPABILITIES=all`; node name `thinkpad-node` |
+| tdarr | tdarr | `ghcr.io/haveagitgat/tdarr` | 8265, 8266 | server, no GPU. `/mnt/streaming:/data` (10 TB library), `/mnt/ssd_cache:/ssd_cache` (download clients' cache), `/mnt/streaming/tdarr:/temp` |
+| tdarr | tdarr-node | `ghcr.io/haveagitgat/tdarr_node` | — | **NVENC** via `runtime: nvidia` + `NVIDIA_DRIVER_CAPABILITIES=all`; node name `thinkpad-node`; the **same three volumes as the server, at the same container paths** or the flow's move/delete steps fail |
 | tracearr | tracearr | `ghcr.io/connorgallopo/tracearr` | 3002 → 3000 | watch analytics; `TRUST_PROXY=true`; joins both `caddy_net` and `tracearr-network` |
 | tracearr | tracearr-db | `timescale/timescaledb-ha:pg18.4-ts2.29.1` | — | `shm_size: 512mb`, named volume `timescale_data`; no host port, but on both `tracearr-network` and `caddy_net` so Grafana can reach it as `tracearr-db:5432` |
 | tracearr | tracearr-redis | `redis:8-alpine` | — | `--appendonly yes`; private network only |
@@ -260,7 +269,11 @@ Notes on that list:
 
 ### 4. Tdarr pipeline
 
-Tdarr configs live in `/home/abed_23/apps/tdarr/tdarr/configs` (the stack folder repeats itself once) and are **not tracked here**. Both libraries run one Flow, `Universal MKV (GPU Transcode + CPU Cleanup)`, which replaced the old Boosh/QSV plugin stack. Output is always MKV: data and attachment streams and cover art are stripped, text subtitles become SRT while image subtitles (PGS, VobSub) are dropped, and audio is cut to one track per language — `eng`, plus `jpn` when present, otherwise the default non-English — as EAC3 5.1 448k or AAC 2.0 192k. SDR AV1 and SDR HEVC are copied untouched, HEVC only re-encodes above 30 Mbps at 4K, and anything HDR is always converted to SDR with `tonemap_cuda` (BT.2390) into 10-bit `hevc_nvenc` CQ 20, capped at 110% of the source bitrate so an efficient HDR WEB-DL cannot grow. `/mnt/streaming/tdarr` must stay on the same drive as `/mnt/streaming/media` or transcodes fall back to slow cross-device copies. It sits *beside* `media` rather than inside it, so neither Jellyfin's library scan nor Tdarr's own walk ever stumbles into a folder full of half-written files.
+Tdarr configs live in `/home/abed_23/apps/tdarr/tdarr/configs` (the stack folder repeats itself once) and are **not tracked here**. Both libraries watch `/mnt/ssd_cache/pretdarr/{radarr,sonarr}` (container path `/ssd_cache/pretdarr/...`) — the download clients' tree, on the cache SSD — and each flow ends Add To Skiplist -> Move To Directory with Keep Relative Path on, output `/mnt/streaming/ready/tv` or `/mnt/streaming/ready/movies` (container path `/data/ready/...`). Sonarr and Radarr then import from `ready/` into `/mnt/streaming/media/{tv,movies}`, and Jellyfin serves those. Inside one drive every one of those steps is a rename or a hardlink; only the final move off the cache SSD onto the 10 TB is a copy, and that is unavoidable once the cache and the library are different drives.
+
+Both libraries run one Flow, `Universal MKV (GPU Transcode + CPU Cleanup)`, which replaced the old Boosh/QSV plugin stack. Output is always MKV: data and attachment streams and cover art are stripped, text subtitles become SRT while image subtitles (PGS, VobSub) are dropped, and audio is cut to one track per language — `eng`, plus `jpn` when present, otherwise the default non-English — as EAC3 5.1 448k or AAC 2.0 192k. SDR AV1 and SDR HEVC are copied untouched, HEVC only re-encodes above 30 Mbps at 4K, and anything HDR is always converted to SDR with `tonemap_cuda` (BT.2390) into 10-bit `hevc_nvenc` CQ 20, capped at 110% of the source bitrate so an efficient HDR WEB-DL cannot grow. `/mnt/streaming/tdarr` must stay on the same drive as `/mnt/streaming/media` or a finished transcode falls back to a slow cross-device copy into the library. It sits *beside* `media` rather than inside it, so neither Jellyfin's library scan nor Tdarr's own walk ever stumbles into a folder full of half-written files.
+
+⚠️ The flow's last node must **unlink the original** in `pretdarr/` (Delete File is the wrong tool there — see the gotcha in the project archive), because `Move To Directory` only moves Tdarr's working file out of `/temp`. Without that unlink every release ends up on disk twice: once in `pretdarr` on the cache SSD and once in `media` on the 10 TB. The unlink has to be conditional: when a flow does no work, the working file *is* the original, and the move has already renamed it out of `pretdarr`, so the path no longer exists.
 
 ⚠️ The Flow routes work with the `tagsWorkerType` plugin, so the node must run **both** Transcode GPU 1 and Transcode CPU 1. Health Check CPU is not a substitute — health check workers never execute flows. The GPU takes the HDR and size-reduction jobs; the CPU takes copy-video remux plus audio and subtitle cleanup. Keep `Allow GPU workers to do CPU tasks` **off**, and leave Node Options → Hardware Encoding Type at `-`: the flow requires the tag `GPU`, and setting that field to `nvenc` silently requeues every GPU job until the plugin is changed to `GPU:nvenc`.
 
@@ -477,6 +490,47 @@ Aurral is the second thing in `/music` that is not a music server. It reads the 
 * **Built-in yt-dlp acts as fallback.** The image carries yt-dlp, ffmpeg and Node, keeps yt-dlp current in `/config/yt-dlp` with checksum verification, and sits last in the priority list. Do not set `AURRAL_YTDLP_ASSET` to an empty value to "pin" it — that freezes the build inside the image and YouTube outruns it within weeks.
 * **Host port is 3009, not 3001.** Grafana already owns 3001. The UI is on the LAN for setup and for reading Discover; nothing needs a Caddy hostname, and no phone app should be pointed at it.
 * **`/config` lives at `/home/abed_23/apps/music/aurral/config` on the OS disk**, same reasoning as gotcha 10, and it also holds yt-dlp's staging folder. Never move it onto the pool.
+
+### 17. The library drive and the cache drive are two filesystems now
+
+Until the 10 TB SAS drive arrived, `/mnt/streaming` was one 2 TB NVMe holding everything for the media side: the library, both download clients, and Tdarr's scratch. That drive has been **renamed to `/mnt/ssd_cache`** and the 10 TB now carries `/mnt/streaming`. The split is the point, so don't collapse it again:
+
+| | `/mnt/streaming` (10 TB SAS) | `/mnt/ssd_cache` (2 TB NVMe) |
+| --- | --- | --- |
+| Holds | `media/`, `ready/`, `tdarr/` (Tdarr scratch) | `transmission/`, `sabnzbd/`, and `pretdarr/` — the watch folders |
+| Containers | Jellyfin, Radarr, Sonarr, Shelfarr, Tdarr | Transmission, SABnzbd, Tdarr |
+| Why there | it is the library, and the only place Jellyfin reads | downloads are write-heavy; the SSD absorbs the churn |
+
+A flow is one hop per row: seerr -> Sonarr/Radarr -> SABnzbd/Transmission -> `/data/pretdarr/{radarr,sonarr}` (the clients' view, i.e. `/mnt/ssd_cache/pretdarr/...` on the host) -> Tdarr -> `/data/ready/{movies,tv}` -> Sonarr/Radarr import -> `/data/media/{movies,tv}` -> Jellyfin. Only the Tdarr -> `ready/` hop crosses a filesystem, and that is intentional — the download churn stays on the SSD while the library lives on the big drive.
+
+**The download clients mount `/mnt/ssd_cache` at `/data`, and both move finished downloads into `/data/pretdarr/{radarr,sonarr}`** — that is their *category* path, and it is still `/data/pretdarr/...` because the container path never changed, only the host side of the mount. Nothing inside Transmission or SABnzbd needed reconfiguring. Shelfarr is *not* moved: it stays on `/mnt/streaming:/data`, because it writes books into the library rather than a scratch area.
+
+**Radarr and Sonarr mount only `/mnt/streaming`, at `/data`.** Nothing in them changed: the container path is still `/data`, `ready/` is still `/data/ready/...` inside it, and their library is still `/data/media/...`, because the 10 TB inherited the `/mnt/streaming` name. Their import is `ready/` -> `media/` on one filesystem, so it stays a rename or a hardlink. The download folder is no longer anywhere under their `/data` — that is the one deliberate break, and it works because Tdarr has already moved the file into `ready/` by the time the Arr's completed-download check runs. If an Arr starts logging "path does not exist" for the client's `pretdarr/` path, that is the expected consequence of the split; the fix is on the Tdarr side (the flow's trigger that makes the Arr import `/data/ready/...`), **not** a second bind mount — do not "fix" it by mounting `/mnt/ssd_cache` into the Arrs, because two binds of one disk look like two filesystems to Docker, which is the copy-not-hardlink trap the whole `/data` convention exists to avoid.
+
+**Tdarr mounts both drives, and it is the only service in this repo that does.**
+
+```yaml
+- /mnt/streaming:/data          # the library: media/, ready/, and /temp below
+- /mnt/ssd_cache:/ssd_cache    # the download clients' tree, where the watch folders are
+- /mnt/streaming/tdarr:/temp   # scratch, on the library drive ON PURPOSE
+```
+
+Consequences worth reasoning through:
+
+* **The watch folders are `/ssd_cache/pretdarr/{radarr,sonarr}`, the outputs are `/data/ready/{movies,tv}`.** Keep Relative Path stays on in both flows; the paths on either side differ only in their first segment.
+* **The transcode happens on the 10 TB.** `/temp` is on `/mnt/streaming`, so the working file is created there and the move from `/temp` into `ready/` is a rename. The source being read is on the cache SSD. The move off the cache into `ready/` is the one cross-device step, and it is a copy — unavoidable once the cache and the library are two drives.
+* **The one path that copies the *source* is a no-work flow.** When the flow decides a file is already as required, the working file *is* the original in `pretdarr`, so the move to `ready/` copies it across and unlinks the source. That is the case the conditional unlink (gotcha 4) protects; it also means such a release is read-then-written across both drives for the length of one movie.
+* **Server and node must carry the same three volume lines at the same container paths.** The node runs the flow and does the moving, and the server resolves each path itself and hands it over — if the node cannot see `/ssd_cache`, every flow that ends in `Move To Directory` fails at its last plugin with a path-not-found, and the file is left sitting in `/temp`.
+* **fstab:** the two lines are keyed by UUID; the UUID that used to be at `/mnt/streaming` now points at `/mnt/ssd_cache`, and the 10 TB's UUID now points at `/mnt/streaming`. Directory names are not identifiers here — never swap them back by editing paths. `mkdir -p /mnt/ssd_cache` before `mount -a`, or an empty mount point appears there and the download clients write to the OS disk.
+
+### 18. `/mnt/ssd_cache` is the rename of the old `/mnt/streaming` — and the rename is the whole risk
+
+Nothing was copied, reformatted or re-partitioned on the media side: the 2 TB NVMe that *was* `/mnt/streaming` is now mounted at `/mnt/ssd_cache` with all its subfolders intact (`transmission/`, `sabnzbd/`, `media/`, `tdarr/`), and the 10 TB that *was* `/mnt/media10tb` is now `/mnt/streaming`. Two things follow that are easy to get wrong:
+
+* **Both drives end up holding a stale copy of the other half, and each one is a trap.** The rsync was whole-drive, so the 10 TB now also carries a pre-split `transmission/`, `sabnzbd/` and `pretdarr/`, and the SSD still carries a pre-split `media/` and `tdarr/`. The 10 TB's stale `pretdarr/` is the dangerous one: Tdarr's library source folders in its UI have to move to `/ssd_cache/pretdarr/{radarr,sonarr}` (the *output* folders stay `/data/ready/{movies,tv}`, since the 10 TB inherited the `/mnt/streaming` name), or Tdarr sits watching an empty folder on the wrong drive. Delete the stale trees once the flow is confirmed working in both directions: `/mnt/ssd_cache/media` and `/mnt/streaming/{transmission,sabnzbd,pretdarr}`.
+* **`/etc/fstab` order is unchanged but the names are not.** The lines are keyed on UUID, so the UUID that used to say `/mnt/streaming` now says `/mnt/ssd_cache` — do not "tidy" them back by editing paths, or the swap happens twice. The rsync is one direction only from here on: the 10 TB is the copy with the newer data, never the other way round, so the SSD's old `media/` is a backup nobody asked for, not a fallback.
+
+If a container starts complaining that a previously fine path is missing, run `findmnt --verify` and `lsblk -o NAME,SIZE,UUID,MOUNTPOINT` on the host first — a wrong UUID-to-mountpoint pairing looks exactly like "the files are gone".
 
 ## 🚀 How to update a service
 

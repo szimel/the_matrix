@@ -43,7 +43,11 @@ services:
       - TZ=${TZ}
     volumes:
       - /home/abed_23/apps/media/transmission/config:/config
-      - /mnt/streaming:/data
+      # /mnt/ssd_cache is the old 2 TB NVMe, renamed. Everything this client
+      # touches -- incomplete/, complete/ and pretdarr/ -- stays on that drive.
+      # The container path is still /data, so nothing inside Transmission
+      # needed reconfiguring; only the host side of the mount changed.
+      - /mnt/ssd_cache:/data
     network_mode: "service:gluetun"
     restart: unless-stopped
     stop_grace_period: 30s
@@ -57,7 +61,9 @@ services:
       - TZ=${TZ}
     volumes:
       - /home/abed_23/apps/media/sabnzbd/config:/config
-      - /mnt/streaming:/data
+      # Same drive as Transmission: the cache SSD, at /data. Unpacking and any
+      # category move inside this tree is a same-filesystem rename.
+      - /mnt/ssd_cache:/data
     ports:
       - 8083:8080
     restart: unless-stopped
@@ -90,6 +96,12 @@ services:
       - TZ=${TZ}
     volumes:
       - /home/abed_23/apps/media/radarr/config:/config
+      # /mnt/streaming is now the 10 TB SAS drive: media/movies, media/tv and
+      # Tdarr's output at ready/. Radarr imports from ready/ into media/movies,
+      # both on this drive, so the import is a rename/hardlink. It deliberately
+      # does NOT mount /mnt/ssd_cache: the download folder is on another
+      # filesystem, and Tdarr has already moved each file out of it by the time
+      # the import runs (reached through the download client's remote path map).
       - /mnt/streaming:/data
     ports:
       - 7878:7878
@@ -107,6 +119,7 @@ services:
       - TZ=${TZ}
     volumes:
       - /home/abed_23/apps/media/sonarr/config:/config
+      # Same reasoning as Radarr above: library drive only, at /data.
       - /mnt/streaming:/data
     ports:
       - 8989:8989

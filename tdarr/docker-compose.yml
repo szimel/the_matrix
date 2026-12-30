@@ -13,10 +13,25 @@ services:
       - /home/abed_23/apps/tdarr/tdarr/server:/app/server
       - /home/abed_23/apps/tdarr/tdarr/configs:/app/configs
       - /home/abed_23/apps/tdarr/tdarr/logs:/app/logs
+      # TWO drives now, and the mount ORDER matters: /data first, then the
+      # sub-mounts (/ssd_cache, /temp) underneath it is exactly what you want.
+      #
+      # /mnt/streaming is the 10 TB SAS drive: media/movies, media/tv, and
+      # ready/ where this server writes finished files. Same filesystem as
+      # /temp, so the move that ends every flow is a rename.
       - /mnt/streaming:/data
-      # CRITICAL: temp must be on the same drive as media. /mnt/streaming/tdarr
-      # is a sibling of /mnt/streaming/media on the same filesystem, so a
-      # finished transcode is a rename, not a multi-GB copy.
+      # /mnt/ssd_cache is the old 2 TB NVMe: the download clients' incomplete/,
+      # complete/ and pretdarr/ trees. Tdarr still reads pretdarr/ from here and
+      # still deletes the original out of it, but the transcoded working file
+      # lands in /temp below, so the drive holding the source never has to hold
+      # the second copy. The one cross-drive step left is the path where a flow
+      # does no work at all -- the working file is then the original, in
+      # pretdarr, and the move to ready/ falls back to copy-then-delete.
+      - /mnt/ssd_cache:/ssd_cache
+      # CRITICAL: temp must be on the same drive as media, or a finished
+      # transcode is a multi-GB cross-device copy. /mnt/streaming/tdarr is a
+      # sibling of /mnt/streaming/media, so the transcode -> media move is a
+      # rename, and a working file stays on the 10 TB where it already is.
       - /mnt/streaming/tdarr:/temp
     ports:
       - 8265:8265
@@ -42,7 +57,14 @@ services:
     volumes:
       - /home/abed_23/apps/tdarr/tdarr/configs:/app/configs
       - /home/abed_23/apps/tdarr/tdarr/logs:/app/logs
+      # Identical to the server's volumes, and they have to be: the node runs
+      # the flow and does the moving. A path the server can see and the node
+      # cannot fails the job at the last plugin. The paths must also be
+      # IDENTICAL inside both containers -- the server hands the node a path it
+      # resolved itself, so /data in the server reading as /data in the node is
+      # what makes the File Move / Delete nodes work at all.
       - /mnt/streaming:/data
+      - /mnt/ssd_cache:/ssd_cache
       - /mnt/streaming/tdarr:/temp
     restart: unless-stopped
     stop_grace_period: 30s
