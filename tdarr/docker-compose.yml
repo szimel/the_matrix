@@ -28,11 +28,6 @@ services:
       # does no work at all -- the working file is then the original, in
       # pretdarr, and the move to ready/ falls back to copy-then-delete.
       - /mnt/ssd_cache:/ssd_cache
-      # CRITICAL: temp must be on the same drive as media, or a finished
-      # transcode is a multi-GB cross-device copy. /mnt/streaming/tdarr is a
-      # sibling of /mnt/streaming/media, so the transcode -> media move is a
-      # rename, and a working file stays on the 10 TB where it already is.
-      - /mnt/streaming/tdarr:/temp
     ports:
       - 8265:8265
       - 8266:8266
@@ -65,9 +60,14 @@ services:
       # what makes the File Move / Delete nodes work at all.
       - /mnt/streaming:/data
       - /mnt/ssd_cache:/ssd_cache
-      - /mnt/streaming/tdarr:/temp
     restart: unless-stopped
     stop_grace_period: 30s
+    # limit read/write to 100mbs
+    blkio_config:
+      device_write_bps:
+        0:
+          path: /dev/sdd
+          rate: 100mb
     networks:
       - caddy_net
 
